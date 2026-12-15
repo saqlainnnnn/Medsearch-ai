@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class DocumentMetadata(BaseModel):
@@ -56,6 +56,26 @@ class DocumentMetadata(BaseModel):
     )
 
 
+class PageSpan(BaseModel):
+    """
+    Character range that one PDF page occupies inside Document.content.
+
+    Spans are half-open: ``content[start_char:end_char]`` is the page text.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    page_number: int = Field(..., ge=1, description="1-based PDF page.")
+    start_char: int = Field(..., ge=0)
+    end_char: int = Field(..., ge=0)
+
+    @model_validator(mode="after")
+    def _check_range(self) -> PageSpan:
+        if self.end_char < self.start_char:
+            raise ValueError("end_char must be >= start_char.")
+        return self
+
+
 class Document(BaseModel):
     """
     Represents one processed medical document.
@@ -76,6 +96,14 @@ class Document(BaseModel):
         description="Cleaned full document text."
     )
 
+    pages: list[PageSpan] = Field(
+        default_factory=list,
+        description=(
+            "Where each PDF page sits in `content`. Empty when the document "
+            "did not come from a paginated source."
+        ),
+    )
+
     language: str = Field(
         default="en",
         description="Document language."
@@ -90,6 +118,27 @@ class Document(BaseModel):
     created_at: datetime = Field(
         default_factory=lambda: datetime.now(UTC)
     )
+
+    def pages_for_range(
+        self,
+        start_char: int,
+        end_char: int,
+    ) -> tuple[int | None, int | None]:
+        """
+        Return the first and last page that overlap ``content[start:end]``.
+
+        Returns ``(None, None)`` when the document has no page spans.
+        """
+        overlapping = [
+            span.page_number
+            for span in self.pages
+            if span.start_char < end_char and span.end_char > start_char
+        ]
+
+        if not overlapping:
+            return None, None
+
+        return min(overlapping), max(overlapping)
 
 
 class Chunk(BaseModel):
@@ -121,10 +170,24 @@ class Chunk(BaseModel):
         description="Chunk text."
     )
 
+    source_title: str | None = Field(
+        default=None,
+        description="Title of the source document, used in citations.",
+    )
+
     page_number: int | None = Field(
         default=None,
         ge=1,
-        description="Original PDF page."
+        description="First PDF page the chunk covers."
+    )
+
+    page_end: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "Last PDF page the chunk covers. Equal to page_number when the "
+            "chunk sits on a single page."
+        ),
     )
 
     section: str | None = Field(
@@ -135,8 +198,21 @@ class Chunk(BaseModel):
     token_count: int = Field(
         default=0,
         ge=0,
-        description="Estimated token count."
+        description=(
+            "Number of tokens in `content`, measured with the embedding "
+            "model's tokenizer (special tokens excluded)."
+        ),
     )
+
+    @model_validator(mode="after")
+    def _check_pages(self) -> Chunk:
+        if self.page_end is not None:
+            if self.page_number is None:
+                raise ValueError("page_end requires page_number.")
+            if self.page_end < self.page_number:
+                raise ValueError("page_end must be >= page_number.")
+        return self
+
 
 class EmbeddedChunk(BaseModel):
     """
@@ -155,3 +231,22 @@ class EmbeddedChunk(BaseModel):
         min_length=1,
         description="Dense vector representation of the chunk."
     )
+
+
+class IngestedDocument(BaseModel):
+    """
+    Result of ingesting one file: the parsed document, a hash of the
+    file's bytes, and its embedded chunks.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    document: Document
+    sha256: str = Field(
+        ...,
+        min_length=64,
+        max_length=64,
+        description="SHA-256 of the source file's bytes.",
+    )
+    page_count: int = Field(..., ge=0, description="Pages in the source file.")
+    embedded_chunks: list[EmbeddedChunk] = Field(default_factory=list)

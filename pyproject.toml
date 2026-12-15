@@ -1,2 +1,8 @@
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "integration: needs model downloads, real PDFs or network; skipped by default (run with --integration or -m integration)",
+]
+filterwarnings = [
+    "ignore::DeprecationWarning:importlib._bootstrap",
+]

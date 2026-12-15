@@ -1,5 +1,8 @@
 from unittest.mock import Mock
 
+import pytest
+
+from app.llm.exceptions import LLMError
 from app.schemas.api import MedicalAnswer
 from app.schemas.document import Chunk
 from app.schemas.retrieval import (
@@ -11,111 +14,157 @@ from app.schemas.retrieval import (
 from app.services.generation import GenerationService
 
 
-def create_retrieval_result() -> RetrievalResult:
-    query = SearchQuery(
-        query="What is diabetes?"
-    )
-
-    chunk = RetrievedChunk(
+def make_context(
+    index: int,
+    title: str = "Guiding-Principles",
+    page: int | None = 3,
+    page_end: int | None = None,
+) -> RetrievedChunk:
+    return RetrievedChunk(
         chunk=Chunk(
             document_id="00000000-0000-0000-0000-000000000001",
-            chunk_index=0,
-            content="Diabetes is a chronic metabolic disease.",
-            token_count=7,
+            chunk_index=index,
+            content=f"Evidence passage {index}.",
+            source_title=title,
+            page_number=page,
+            page_end=page_end if page_end is not None else page,
+            token_count=3,
         ),
-        retrieval_score=0.95,
-        rank=1,
+        retrieval_score=0.9,
+        rank=index + 1,
         retriever=RetrieverType.HYBRID,
     )
 
+
+def create_retrieval_result(n_contexts: int = 1) -> RetrievalResult:
     return RetrievalResult(
-        query=query,
-        retrieved_chunks=[chunk],
+        query=SearchQuery(query="What is diabetes?"),
+        retrieved_chunks=[make_context(i, page=i + 1) for i in range(n_contexts)],
         retriever=RetrieverType.HYBRID,
         latency_ms=5.0,
     )
 
 
-def test_generation_returns_medical_answer() -> None:
+def service_answering(text: str) -> tuple[GenerationService, Mock]:
     llm = Mock()
+    llm.generate.return_value = text
+    return GenerationService(llm), llm
 
-    llm.generate.return_value = "Generated answer."
 
-    service = GenerationService(llm)
+def test_generation_returns_medical_answer() -> None:
+    service, _ = service_answering("Generated answer [1].")
 
-    result = service.generate(
-        create_retrieval_result()
-    )
-
-    assert isinstance(result, MedicalAnswer)
+    assert isinstance(service.generate(create_retrieval_result()), MedicalAnswer)
 
 
 def test_answer_matches_llm_output() -> None:
-    llm = Mock()
+    service, _ = service_answering("Generated answer [1].")
 
-    llm.generate.return_value = "Generated answer."
-
-    service = GenerationService(llm)
-
-    result = service.generate(
-        create_retrieval_result()
-    )
-
-    assert result.answer == "Generated answer."
+    assert service.generate(create_retrieval_result()).answer == "Generated answer [1]."
 
 
 def test_llm_called_once() -> None:
-    llm = Mock()
+    service, llm = service_answering("Answer")
 
-    llm.generate.return_value = "Answer"
-
-    service = GenerationService(llm)
-
-    service.generate(
-        create_retrieval_result()
-    )
+    service.generate(create_retrieval_result())
 
     llm.generate.assert_called_once()
 
 
-def test_citations_created() -> None:
-    llm = Mock()
+def test_prompt_numbers_contexts_with_source_and_page() -> None:
+    service, llm = service_answering("Answer [1].")
 
-    llm.generate.return_value = "Answer"
+    service.generate(create_retrieval_result(n_contexts=2))
 
-    service = GenerationService(llm)
+    prompt = llm.generate.call_args.args[0]
+    assert "[1] Source: Guiding-Principles, p. 1" in prompt
+    assert "[2] Source: Guiding-Principles, p. 2" in prompt
 
-    result = service.generate(
-        create_retrieval_result()
-    )
 
-    assert len(result.citations) == 1
+def test_only_cited_contexts_become_citations() -> None:
+    service, _ = service_answering("Fact A [3]. Fact B [1]. Fact C [3].")
+
+    result = service.generate(create_retrieval_result(n_contexts=4))
+
+    assert [c.context_index for c in result.citations] == [3, 1]
+    assert [c.page_number for c in result.citations] == [3, 1]
 
 
 def test_citation_metadata_matches_chunk() -> None:
-    llm = Mock()
+    retrieval = RetrievalResult(
+        query=SearchQuery(query="q"),
+        retrieved_chunks=[make_context(0, title="NNDS 2016", page=4, page_end=5)],
+        retriever=RetrieverType.HYBRID,
+    )
+    service, _ = service_answering("Answer [1].")
 
-    llm.generate.return_value = "Answer"
+    citation = service.generate(retrieval).citations[0]
 
-    service = GenerationService(llm)
+    assert citation.source_title == "NNDS 2016"
+    assert citation.page_number == 4
+    assert citation.page_end == 5
+    assert citation.chunk_id == retrieval.retrieved_chunks[0].chunk.chunk_id
+    assert citation.context_index == 1
 
-    result = service.generate(
-        create_retrieval_result()
+
+def test_missing_title_falls_back_to_unknown() -> None:
+    retrieval = RetrievalResult(
+        query=SearchQuery(query="q"),
+        retrieved_chunks=[make_context(0, title=None)],
+        retriever=RetrieverType.HYBRID,
+    )
+    service, _ = service_answering("Answer [1].")
+
+    assert service.generate(retrieval).citations[0].source_title == "Unknown"
+
+
+def test_uncited_answer_is_not_grounded() -> None:
+    service, _ = service_answering(
+        "The available documents do not provide enough information."
     )
 
-    citation = result.citations[0]
+    result = service.generate(create_retrieval_result(n_contexts=3))
 
-    assert citation.source_title == "Unknown"
-    assert citation.page_number is None
-    assert citation.section is None
+    assert result.citations == []
+    assert result.grounded is False
+
+
+def test_cited_answer_is_grounded() -> None:
+    service, _ = service_answering("Fact [1].")
+
+    assert service.generate(create_retrieval_result()).grounded is True
+
+
+def test_out_of_range_citation_is_dropped(caplog) -> None:
+    service, _ = service_answering("Fact [1]. Made-up [9].")
+
+    with caplog.at_level("WARNING"):
+        result = service.generate(create_retrieval_result(n_contexts=2))
+
+    assert [c.context_index for c in result.citations] == [1]
+    assert "do not exist" in caplog.text
+
+
+def test_reasoning_is_stripped_and_not_parsed() -> None:
+    service, _ = service_answering(
+        "<think>Maybe [2] is relevant.</think>Final answer [1]."
+    )
+
+    result = service.generate(create_retrieval_result(n_contexts=2))
+
+    assert result.answer == "Final answer [1]."
+    assert [c.context_index for c in result.citations] == [1]
+
+
+def test_reasoning_only_output_raises() -> None:
+    service, _ = service_answering("<think>ran out of tokens while thinking")
+
+    with pytest.raises(LLMError, match="LLM_MAX_TOKENS"):
+        service.generate(create_retrieval_result())
 
 
 def test_empty_retrieval_result() -> None:
-    llm = Mock()
-
-    llm.generate.return_value = "No evidence."
-
-    service = GenerationService(llm)
+    service, _ = service_answering("No evidence.")
 
     retrieval = RetrievalResult(
         query=SearchQuery(query="Unknown"),

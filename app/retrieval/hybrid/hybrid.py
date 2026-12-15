@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
+from pathlib import Path
+
 from app.retrieval.dense.base import BaseDenseRetriever
 from app.retrieval.hybrid.rrf import ReciprocalRankFusion
 from app.retrieval.sparse.base import BaseSparseRetriever
+from app.schemas.document import Chunk, EmbeddedChunk
 from app.schemas.retrieval import RetrievedChunk
 
-from collections.abc import Sequence
-from app.schemas.document import EmbeddedChunk
-
+DENSE_SUBDIR = "dense"
+SPARSE_SUBDIR = "sparse"
 
 
 class HybridRetriever:
@@ -60,6 +63,27 @@ class HybridRetriever:
         self._sparse.build(
             [chunk.chunk for chunk in embedded_chunks],
         )
+
+    def save(
+        self,
+        directory: Path,
+    ) -> None:
+        """
+        Save both indexes to subdirectories of `directory`.
+        """
+        self._dense.save(directory / DENSE_SUBDIR)
+        self._sparse.save(directory / SPARSE_SUBDIR)
+
+    def load(
+        self,
+        directory: Path,
+        chunks: Sequence[Chunk],
+    ) -> None:
+        """
+        Load both indexes from `directory`.
+        """
+        self._dense.load(directory / DENSE_SUBDIR, chunks)
+        self._sparse.load(directory / SPARSE_SUBDIR, chunks)
 
     def search(
         self,

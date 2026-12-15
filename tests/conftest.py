@@ -11,6 +11,56 @@ from app.schemas.document import Chunk, Document, DocumentMetadata
 
 
 # -----------------------------
+# Integration marker
+# -----------------------------
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--integration",
+        action="store_true",
+        default=False,
+        help="Run tests marked integration (model downloads, network).",
+    )
+
+
+def pytest_collection_modifyitems(
+    config: pytest.Config,
+    items: list[pytest.Item],
+) -> None:
+    # Integration tests also run when selected explicitly with -m.
+    if config.getoption("--integration") or "integration" in (
+        config.getoption("markexpr") or ""
+    ):
+        return
+
+    skip = pytest.mark.skip(reason="integration test; use --integration to run")
+    for item in items:
+        if "integration" in item.keywords:
+            item.add_marker(skip)
+
+
+# -----------------------------
+# Token counting
+# -----------------------------
+
+class WhitespaceTokenCounter:
+    """
+    Deterministic TokenCounter for unit tests: one token per
+    whitespace-separated word. No model download.
+    """
+
+    tokenizer_name = "whitespace-test"
+
+    def count_tokens(self, text: str) -> int:
+        return len(text.split())
+
+
+@pytest.fixture
+def token_counter() -> WhitespaceTokenCounter:
+    return WhitespaceTokenCounter()
+
+
+# -----------------------------
 # Schema fixtures
 # -----------------------------
 

@@ -75,7 +75,7 @@ class CrossEncoderReranker(BaseReranker):
                 for chunk in chunks
             ]
 
-            scores = self._model.predict(pairs)
+            scores = self._model.predict(pairs, show_progress_bar=False)
 
             scored_chunks = sorted(
                 zip(chunks, scores, strict=True),

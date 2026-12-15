@@ -141,3 +141,39 @@ def test_search_failure(
 
     with pytest.raises(SparseRetrievalError):
         retriever.search("diabetes")
+
+def test_save_and_load_round_trip(tmp_path, chunks: list[Chunk]) -> None:
+    original = BM25Retriever(k1=1.2, b=0.6)
+    original.build(chunks)
+    original.save(tmp_path)
+
+    restored = BM25Retriever()
+    restored.load(tmp_path, chunks)
+
+    before = original.search("insulin glucose", top_k=2)
+    after = restored.search("insulin glucose", top_k=2)
+
+    assert [r.chunk.chunk_id for r in after] == [r.chunk.chunk_id for r in before]
+    assert [r.retrieval_score for r in after] == [r.retrieval_score for r in before]
+    assert (restored._k1, restored._b) == (1.2, 0.6)
+
+
+def test_load_rejects_different_tokenizer(tmp_path, chunks: list[Chunk]) -> None:
+    import json
+
+    retriever = BM25Retriever()
+    retriever.build(chunks)
+    retriever.save(tmp_path)
+
+    config_path = tmp_path / "bm25.json"
+    config = json.loads(config_path.read_text())
+    config["tokenizer"] = "some-older-tokenizer"
+    config_path.write_text(json.dumps(config))
+
+    with pytest.raises(SparseRetrievalError, match="tokenizer"):
+        BM25Retriever().load(tmp_path, chunks)
+
+
+def test_load_missing_config_raises(tmp_path, chunks: list[Chunk]) -> None:
+    with pytest.raises(SparseRetrievalError, match="not found"):
+        BM25Retriever().load(tmp_path, chunks)

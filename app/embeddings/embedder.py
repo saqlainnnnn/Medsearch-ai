@@ -4,10 +4,13 @@ from collections.abc import Sequence
 
 from sentence_transformers import SentenceTransformer
 
+from app.config.settings import settings
 from app.embeddings.base import BaseEmbedder
 from app.embeddings.exceptions import EmbeddingError
 from app.schemas.document import Chunk, EmbeddedChunk
-from app.config.settings import settings
+
+# BGE v1.5 models are trained with this instruction on queries (not on passages).
+BGE_QUERY_INSTRUCTION = "Represent this sentence for searching relevant passages: "
 
 
 class SentenceTransformerEmbedder(BaseEmbedder):
@@ -18,6 +21,7 @@ class SentenceTransformerEmbedder(BaseEmbedder):
     def __init__(
         self,
         model_name: str | None = None,
+        query_instruction: str = BGE_QUERY_INSTRUCTION,
     ) -> None:
         """
         Initialize the embedding model.
@@ -26,15 +30,48 @@ class SentenceTransformerEmbedder(BaseEmbedder):
         ----------
         model_name : str | None
             Optional HuggingFace model override.
+        query_instruction : str
+            Prefix added to queries (not passages) before encoding.
         """
+        self._model_name = model_name or settings.embedding_model
+        self._query_instruction = query_instruction
+
         try:
-            self._model = SentenceTransformer(
-                model_name or settings.embedding_model
-            )
+            self._model = SentenceTransformer(self._model_name)
         except Exception as exc:
             raise EmbeddingError(
                 "Failed to load embedding model."
             ) from exc
+
+    @property
+    def model_name(self) -> str:
+        return self._model_name
+
+    @property
+    def dimension(self) -> int:
+        return int(self._model.get_sentence_embedding_dimension())
+
+    def count_tokens(
+        self,
+        text: str,
+    ) -> int:
+        """
+        Number of model tokens in `text`, excluding special tokens.
+
+        verbose=False silences the tokenizer's "sequence longer than max
+        length" warning, which fires harmlessly while the splitter
+        measures whole pages.
+        """
+        try:
+            return len(
+                self._model.tokenizer.encode(
+                    text,
+                    add_special_tokens=False,
+                    verbose=False,
+                )
+            )
+        except Exception as exc:
+            raise EmbeddingError("Failed to count tokens.") from exc
 
     def embed(
         self,
@@ -111,13 +148,8 @@ class SentenceTransformerEmbedder(BaseEmbedder):
             If embedding generation fails.
         """
         try:
-            formatted_query = (
-                "Represent this sentence for searching "
-                f"relevant passages: {query}"
-            )
-
             embedding = self._model.encode(
-                formatted_query,
+                f"{self._query_instruction}{query}",
                 convert_to_numpy=True,
                 normalize_embeddings=True,
                 show_progress_bar=False,
