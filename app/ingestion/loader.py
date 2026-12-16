@@ -16,49 +16,18 @@ class BaseDocumentLoader(ABC):
 
     @abstractmethod
     def load(
-    self,
-    document_path: Path,
-) -> list[ParsedPage]:
+        self,
+        document_path: Path,
+    ) -> list[ParsedPage]:
         """
-        Extract text from every page of a PDF.
-
-        Parameters
-        ----------
-        document_path : Path
-            Path to the PDF document.
-
-        Returns
-        -------
-        list[ParsedPage]
-            Pages extracted from the PDF.
+        Extract the text of every page of a document.
 
         Raises
         ------
         PDFLoadError
-            If the PDF cannot be opened or processed.
+            If the document cannot be opened or processed.
         """
-
-        if not document_path.exists():
-            raise PDFLoadError(f"Document not found: {document_path}")
-
-        pages: list[ParsedPage] = []
-
-        try:
-            with fitz.open(document_path) as pdf:
-                for page_number, page in enumerate(pdf, start=1):
-                    pages.append(
-                        ParsedPage(
-                            page_number=page_number,
-                            text=page.get_text("text"),
-                        )
-                    )
-
-        except Exception as exc:
-            raise PDFLoadError(
-                f"Failed to load PDF: {document_path}"
-            ) from exc
-
-        return pages
+        raise NotImplementedError
 
 
 class PDFDocumentLoader(BaseDocumentLoader):

@@ -20,3 +20,16 @@ mlruns/
 
 # macOS
 .DS_Store
+# Built indexes (derived artifacts; rebuild with scripts/demo.py --rebuild)
+data/indexes/
+data/indexes.tmp/
+data/indexes.old/
+
+# Documents kept out of the corpus
+data/excluded/
+
+# Windows download metadata
+*:Zone.Identifier
+
+# Local Claude Code settings
+.claude/settings.local.json

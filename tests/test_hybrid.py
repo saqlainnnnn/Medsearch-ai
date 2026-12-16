@@ -64,3 +64,17 @@ def test_top_k_forwarded() -> None:
     )
 
     rrf.fuse.assert_called_once()
+
+def test_save_and_load_delegate_to_subdirectories(tmp_path) -> None:
+    dense = Mock()
+    sparse = Mock()
+    hybrid = HybridRetriever(dense_retriever=dense, sparse_retriever=sparse)
+    chunks = ["c1", "c2"]
+
+    hybrid.save(tmp_path)
+    hybrid.load(tmp_path, chunks)
+
+    dense.save.assert_called_once_with(tmp_path / "dense")
+    sparse.save.assert_called_once_with(tmp_path / "sparse")
+    dense.load.assert_called_once_with(tmp_path / "dense", chunks)
+    sparse.load.assert_called_once_with(tmp_path / "sparse", chunks)

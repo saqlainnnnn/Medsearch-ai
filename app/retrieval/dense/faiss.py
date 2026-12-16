@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from pathlib import Path
 
 import faiss
 import numpy as np
 
 from app.retrieval.dense.base import BaseDenseRetriever
 from app.retrieval.dense.exceptions import DenseRetrievalError
-from app.schemas.document import EmbeddedChunk
+from app.schemas.document import Chunk, EmbeddedChunk
 from app.schemas.retrieval import RetrievedChunk, RetrieverType
+
+INDEX_FILENAME = "faiss.index"
 
 
 class FAISSDenseRetriever(BaseDenseRetriever):
@@ -31,7 +34,8 @@ class FAISSDenseRetriever(BaseDenseRetriever):
         """
         self._normalize = normalize
         self._index: faiss.Index | None = None
-        self._embedded_chunks: list[EmbeddedChunk] = []
+        # Only the chunks are kept: the vectors live in the FAISS index.
+        self._chunks: list[Chunk] = []
 
     def _create_index(
         self,
@@ -40,15 +44,9 @@ class FAISSDenseRetriever(BaseDenseRetriever):
         """
         Create a FAISS index.
 
-        Parameters
-        ----------
-        dimension : int
-            Embedding dimension.
-
-        Returns
-        -------
-        faiss.Index
-            Initialized FAISS index.
+        Exact inner-product search. On normalized vectors this is cosine
+        similarity. At a few thousand chunks, brute force takes about a
+        millisecond, so an approximate index isn't needed.
         """
         return faiss.IndexFlatIP(dimension)
 
@@ -89,7 +87,9 @@ class FAISSDenseRetriever(BaseDenseRetriever):
 
             self._index.add(vectors)
 
-            self._embedded_chunks = list(embedded_chunks)
+            self._chunks = [
+                embedded.chunk for embedded in embedded_chunks
+            ]
 
         except Exception as exc:
             raise DenseRetrievalError(
@@ -143,20 +143,15 @@ class FAISSDenseRetriever(BaseDenseRetriever):
 
             results: list[RetrievedChunk] = []
 
-            for rank, (score, index) in enumerate(
-                zip(scores[0], indices[0], strict=True),
-                start=1,
-            ):
+            for score, index in zip(scores[0], indices[0], strict=True):
                 if index == -1:
                     continue
 
-                embedded_chunk = self._embedded_chunks[index]
-
                 results.append(
                     RetrievedChunk(
-                        chunk=embedded_chunk.chunk,
+                        chunk=self._chunks[index],
                         retrieval_score=float(score),
-                        rank=rank,
+                        rank=len(results) + 1,
                         retriever=RetrieverType.DENSE,
                     )
                 )
@@ -167,3 +162,40 @@ class FAISSDenseRetriever(BaseDenseRetriever):
             raise DenseRetrievalError(
                 "Failed to perform dense retrieval."
             ) from exc
+
+    def save(
+        self,
+        directory: Path,
+    ) -> None:
+        if self._index is None:
+            raise DenseRetrievalError("Cannot save an index that was never built.")
+
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            faiss.write_index(self._index, str(directory / INDEX_FILENAME))
+        except Exception as exc:
+            raise DenseRetrievalError("Failed to save FAISS index.") from exc
+
+    def load(
+        self,
+        directory: Path,
+        chunks: Sequence[Chunk],
+    ) -> None:
+        path = directory / INDEX_FILENAME
+
+        if not path.exists():
+            raise DenseRetrievalError(f"FAISS index not found: {path}")
+
+        try:
+            index = faiss.read_index(str(path))
+        except Exception as exc:
+            raise DenseRetrievalError("Failed to load FAISS index.") from exc
+
+        if index.ntotal != len(chunks):
+            raise DenseRetrievalError(
+                f"FAISS index holds {index.ntotal} vectors but "
+                f"{len(chunks)} chunks were provided."
+            )
+
+        self._index = index
+        self._chunks = list(chunks)

@@ -43,10 +43,14 @@ class SearchQuery(BaseModel):
         description="Query after rewriting.",
     )
 
-    top_k: int = Field(
-        default=10,
+    top_k: int | None = Field(
+        default=None,
         ge=1,
-        description="Number of chunks to retrieve.",
+        description=(
+            "Number of chunks to return after reranking. None uses the "
+            "service default (settings.final_top_k). The number of "
+            "first-stage candidates is a service setting, not part of the query."
+        ),
     )
 
     created_at: datetime = Field(
@@ -67,10 +71,16 @@ class RetrievedChunk(BaseModel):
         description="Retrieved document chunk.",
     )
 
+    # No lower bound: the meaning of the score depends on `retriever`.
+    # FAISS inner products lie in [-1, 1] and cross-encoder logits are
+    # unbounded, so both can be negative. Compare scores only within one
+    # ranking, never across retrievers.
     retrieval_score: float = Field(
         ...,
-        ge=0.0,
-        description="Retrieval relevance score.",
+        description=(
+            "Relevance score from the stage that produced this ranking. "
+            "Its scale depends on the retriever/reranker and may be negative."
+        ),
     )
 
     rank: int = Field(

@@ -107,3 +107,55 @@ def test_created_document_is_valid() -> None:
     assert isinstance(document.document_id, object)
     assert document.language == "en"
     assert document.created_at is not None
+
+def test_page_spans_map_back_to_page_text() -> None:
+    parser = MedicalDocumentParser()
+    pages = [
+        ParsedPage(1, "First page text."),
+        ParsedPage(2, "Second page."),
+        ParsedPage(3, "Third."),
+    ]
+
+    document = parser.parse(pages=pages, document_path=Path("doc.pdf"))
+
+    assert [span.page_number for span in document.pages] == [1, 2, 3]
+    for span, page in zip(document.pages, pages, strict=True):
+        assert document.content[span.start_char:span.end_char] == page.text
+
+
+def test_empty_pages_get_no_span_and_keep_numbering() -> None:
+    parser = MedicalDocumentParser()
+    pages = [
+        ParsedPage(1, "Cover."),
+        ParsedPage(2, ""),
+        ParsedPage(3, "Body."),
+    ]
+
+    document = parser.parse(pages=pages, document_path=Path("doc.pdf"))
+
+    assert document.content == "Cover.\n\nBody."
+    assert [span.page_number for span in document.pages] == [1, 3]
+    assert document.pages_for_range(8, 13) == (3, 3)
+
+
+def test_document_with_only_empty_pages_raises() -> None:
+    parser = MedicalDocumentParser()
+
+    with pytest.raises(DocumentParseError):
+        parser.parse(
+            pages=[ParsedPage(1, ""), ParsedPage(2, "")],
+            document_path=Path("scanned.pdf"),
+        )
+
+
+def test_pages_for_range_spanning_separator() -> None:
+    parser = MedicalDocumentParser()
+    document = parser.parse(
+        pages=[ParsedPage(1, "aaaa"), ParsedPage(2, "bbbb")],
+        document_path=Path("doc.pdf"),
+    )
+
+    # "aa\n\nbb" covers the end of page 1, the separator and the start of page 2.
+    assert document.pages_for_range(2, 8) == (1, 2)
+    # Only the separator: on no page.
+    assert document.pages_for_range(4, 6) == (None, None)

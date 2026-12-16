@@ -19,7 +19,11 @@ class TestSearchQuery:
 
         assert isinstance(query.query_id, UUID)
         assert query.query == "What is diabetes?"
-        assert query.top_k == 10
+        assert query.top_k is None  # service default applies
+
+    def test_invalid_top_k(self):
+        with pytest.raises(ValidationError):
+            SearchQuery(query="x", top_k=0)
 
     def test_query_rewrite(self):
         query = SearchQuery(
@@ -49,14 +53,19 @@ class TestRetrievedChunk:
         assert retrieved.rank == 1
         assert retrieved.chunk == sample_chunk
 
-    def test_negative_score(self, sample_chunk):
-        with pytest.raises(ValidationError):
-            RetrievedChunk(
-                chunk=sample_chunk,
-                retrieval_score=-1,
-                rank=1,
-                retriever=RetrieverType.DENSE,
-            )
+    @pytest.mark.parametrize(
+        "score",
+        [-0.42, -7.3],  # negative cosine; negative cross-encoder logit
+    )
+    def test_negative_score_is_valid(self, sample_chunk, score):
+        retrieved = RetrievedChunk(
+            chunk=sample_chunk,
+            retrieval_score=score,
+            rank=1,
+            retriever=RetrieverType.DENSE,
+        )
+
+        assert retrieved.retrieval_score == score
 
     def test_invalid_rank(self, sample_chunk):
         with pytest.raises(ValidationError):

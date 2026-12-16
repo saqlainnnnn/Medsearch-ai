@@ -69,8 +69,8 @@ def test_context_numbering() -> None:
         ],
     )
 
-    assert "[Context 1]" in prompt
-    assert "[Context 2]" in prompt
+    assert "[1] Source:" in prompt
+    assert "[2] Source:" in prompt
 
 
 def test_empty_context_is_valid() -> None:
@@ -81,3 +81,53 @@ def test_empty_context_is_valid() -> None:
 
     assert isinstance(prompt, str)
     assert len(prompt) > 0
+
+def test_source_label_includes_title_and_page() -> None:
+    chunk = RetrievedChunk(
+        chunk=Chunk(
+            document_id="00000000-0000-0000-0000-000000000001",
+            chunk_index=0,
+            content="HbA1c target below 7%.",
+            source_title="Guiding-Principles",
+            page_number=12,
+        ),
+        retrieval_score=1.0,
+        rank=1,
+        retriever=RetrieverType.HYBRID,
+    )
+
+    prompt = build_medical_prompt(question="Q", contexts=[chunk])
+
+    assert "[1] Source: Guiding-Principles, p. 12\nHbA1c target below 7%." in prompt
+
+
+def test_source_label_shows_page_range() -> None:
+    from app.prompts.medical_prompt import format_source_label
+
+    chunk = Chunk(
+        document_id="00000000-0000-0000-0000-000000000001",
+        chunk_index=0,
+        content="x",
+        source_title="NNDS",
+        page_number=4,
+        page_end=5,
+    )
+
+    assert format_source_label(chunk) == "NNDS, pp. 4-5"
+
+
+def test_source_label_without_page_or_title() -> None:
+    from app.prompts.medical_prompt import format_source_label
+
+    chunk = Chunk(
+        document_id="00000000-0000-0000-0000-000000000001",
+        chunk_index=0,
+        content="x",
+    )
+
+    assert format_source_label(chunk) == "Unknown source"
+
+
+def test_prompt_instructs_inline_citations() -> None:
+    assert "[2]" in SYSTEM_PROMPT
+    assert "do not cite" in SYSTEM_PROMPT.lower()

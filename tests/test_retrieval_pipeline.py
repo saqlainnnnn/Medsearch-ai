@@ -39,10 +39,9 @@ def test_pipeline_retrieves_results() -> None:
 
     query = SearchQuery(
         query="What is diabetes?",
-        top_k=5,
     )
 
-    result = pipeline.retrieve(query)
+    result = pipeline.retrieve(query, top_k=5)
 
     assert isinstance(result, RetrievalResult)
     assert result.query == query
@@ -62,7 +61,7 @@ def test_embedder_called_once() -> None:
 
     query = SearchQuery(query="diabetes")
 
-    pipeline.retrieve(query)
+    pipeline.retrieve(query, top_k=10)
 
     embedder.embed_query.assert_called_once_with(
         "diabetes"
@@ -81,10 +80,9 @@ def test_hybrid_called_with_correct_arguments() -> None:
 
     query = SearchQuery(
         query="insulin",
-        top_k=7,
     )
 
-    pipeline.retrieve(query)
+    pipeline.retrieve(query, top_k=7)
 
     hybrid.search.assert_called_once_with(
         query="insulin",
@@ -106,7 +104,8 @@ def test_latency_is_non_negative() -> None:
     )
 
     result = pipeline.retrieve(
-        SearchQuery(query="covid")
+        SearchQuery(query="covid"),
+        top_k=3,
     )
 
     assert result.latency_ms >= 0.0

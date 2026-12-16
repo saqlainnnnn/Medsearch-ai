@@ -14,6 +14,20 @@ class Citation(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    context_index: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "The [n] marker the answer used, i.e. the 1-based position of "
+            "the context in the prompt."
+        ),
+    )
+
+    chunk_id: UUID | None = Field(
+        default=None,
+        description="ID of the cited chunk, for citation-accuracy evaluation.",
+    )
+
     source_title: str = Field(
         ...,
         description="Title of the source document.",
@@ -22,7 +36,13 @@ class Citation(BaseModel):
     page_number: int | None = Field(
         default=None,
         ge=1,
-        description="Page number within the source document.",
+        description="First page of the cited passage.",
+    )
+
+    page_end: int | None = Field(
+        default=None,
+        ge=1,
+        description="Last page of the cited passage, if it spans pages.",
     )
 
     section: str | None = Field(
@@ -77,7 +97,10 @@ class MedicalAnswer(BaseModel):
 
     grounded: bool = Field(
         default=True,
-        description="Whether the answer is grounded in retrieved documents.",
+        description=(
+            "True when the answer cites at least one retrieved context. "
+            "This is a structural check, not a faithfulness judgment."
+        ),
     )
 
 

@@ -1,89 +1,59 @@
 from __future__ import annotations
 
+import cerebras.cloud.sdk as cerebras_sdk
 from cerebras.cloud.sdk import Cerebras
 
-from app.config.settings import settings
-from app.llm.base import BaseLLM
+from app.llm.chat import RetryingChatLLM
 from app.llm.exceptions import LLMError
 
 
-class CerebrasLLM(BaseLLM):
+class CerebrasLLM(RetryingChatLLM):
     """
     Cerebras Cloud language model client.
     """
 
+    provider_name = "cerebras"
+
     def __init__(
         self,
-        model: str | None = None,
+        api_key: str,
+        model: str,
         temperature: float = 0.2,
         max_tokens: int = 1024,
+        timeout_seconds: float = 30.0,
+        max_retries: int = 3,
     ) -> None:
-        """
-        Initialize the Cerebras client.
-        """
-        self._model = model or settings.llm_model
-        self._temperature = temperature
-        self._max_tokens = max_tokens
+        super().__init__(
+            model=model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            max_retries=max_retries,
+        )
 
         try:
             self._client = Cerebras(
-                api_key=settings.cerebras_api_key,
+                api_key=api_key,
+                timeout=timeout_seconds,
+                # tenacity owns retries; SDK retries would multiply them.
+                max_retries=0,
             )
-
         except Exception as exc:
             raise LLMError(
                 "Failed to initialize Cerebras client."
             ) from exc
 
-    def generate(
-        self,
-        prompt: str,
-    ) -> str:
-        """
-        Generate text from a prompt.
+    def _complete(self, prompt: str) -> str | None:
+        response = self._client.chat.completions.create(
+            model=self._model,
+            messages=[{"role": "user", "content": prompt}],
+            temperature=self._temperature,
+            max_completion_tokens=self._max_tokens,
+        )
+        return response.choices[0].message.content
 
-        Parameters
-        ----------
-        prompt : str
-            Prompt to send to the model.
-
-        Returns
-        -------
-        str
-            Generated text.
-
-        Raises
-        ------
-        LLMError
-            If generation fails.
-        """
-        try:
-            response = self._client.chat.completions.create(
-                model=self._model,
-                messages=[
-                    {
-                        "role": "user",
-                        "content": prompt,
-                    }
-                ],
-                temperature=self._temperature,
-                max_completion_tokens=self._max_tokens,
-            )
-
-            content = response.choices[0].message.content
-
-            if content is None:
-                raise LLMError(
-                    "Model returned an empty response."
-                )
-
-            return content
-
-        except LLMError:
-            raise
-
-        except Exception:
-            import traceback
-
-            traceback.print_exc()
-            raise
+    def _is_transient(self, exc: BaseException) -> bool:
+        if isinstance(exc, cerebras_sdk.APIConnectionError):  # includes timeouts
+            return True
+        if isinstance(exc, cerebras_sdk.APIStatusError):
+            return self._status_is_transient(exc.status_code)
+        return False

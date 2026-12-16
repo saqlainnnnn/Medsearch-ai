@@ -1,8 +1,13 @@
-from app.llm.cerebras import CerebrasLLM
+"""
+Smoke-test the configured LLM provider: python -m scripts.test_llm
+"""
+
+from app.config.settings import settings
+from app.llm.factory import create_llm
 
 
 def main() -> None:
-    llm = CerebrasLLM()
+    llm = create_llm(settings)
 
     response = llm.generate(
         """

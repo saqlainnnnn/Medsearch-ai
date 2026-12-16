@@ -57,7 +57,7 @@ def test_build_index(embedded_chunks: list[EmbeddedChunk]) -> None:
     retriever.build(embedded_chunks)
 
     assert retriever._index is not None
-    assert len(retriever._embedded_chunks) == 2
+    assert len(retriever._chunks) == 2
 
 
 def test_build_empty_index() -> None:
@@ -161,3 +161,68 @@ def test_search_failure(
         retriever.search(
             query_embedding=[0.1, 0.2, 0.3, 0.4],
         )
+
+def make_embedded(vectors: list[list[float]]) -> list[EmbeddedChunk]:
+    document_id = "00000000-0000-0000-0000-000000000001"
+    return [
+        EmbeddedChunk(
+            chunk=Chunk(
+                document_id=document_id,
+                chunk_index=i,
+                content=f"chunk {i}",
+            ),
+            embedding=vector,
+        )
+        for i, vector in enumerate(vectors)
+    ]
+
+
+def test_negative_similarity_does_not_crash() -> None:
+    # Regression: retrieval_score used to require >= 0, so any hit with
+    # negative cosine similarity raised a ValidationError inside search().
+    retriever = FAISSDenseRetriever()
+    retriever.build(make_embedded([[1.0, 0.0], [-1.0, 0.0]]))
+
+    results = retriever.search(query_embedding=[1.0, 0.0], top_k=2)
+
+    assert [r.chunk.chunk_index for r in results] == [0, 1]
+    assert results[1].retrieval_score == pytest.approx(-1.0)
+
+
+def test_save_and_load_round_trip(tmp_path) -> None:
+    embedded = make_embedded([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    original = FAISSDenseRetriever()
+    original.build(embedded)
+    original.save(tmp_path)
+
+    restored = FAISSDenseRetriever()
+    restored.load(tmp_path, [e.chunk for e in embedded])
+
+    query = [0.1, 0.9, 0.2]
+    before = original.search(query_embedding=query, top_k=3)
+    after = restored.search(query_embedding=query, top_k=3)
+
+    assert [r.chunk.chunk_id for r in after] == [r.chunk.chunk_id for r in before]
+    assert [r.retrieval_score for r in after] == pytest.approx(
+        [r.retrieval_score for r in before]
+    )
+
+
+def test_load_rejects_chunk_count_mismatch(tmp_path) -> None:
+    embedded = make_embedded([[1.0, 0.0], [0.0, 1.0]])
+    retriever = FAISSDenseRetriever()
+    retriever.build(embedded)
+    retriever.save(tmp_path)
+
+    with pytest.raises(DenseRetrievalError, match="2 vectors"):
+        FAISSDenseRetriever().load(tmp_path, [embedded[0].chunk])
+
+
+def test_load_missing_index_raises(tmp_path) -> None:
+    with pytest.raises(DenseRetrievalError, match="not found"):
+        FAISSDenseRetriever().load(tmp_path, [])
+
+
+def test_save_before_build_raises(tmp_path) -> None:
+    with pytest.raises(DenseRetrievalError):
+        FAISSDenseRetriever().save(tmp_path)
