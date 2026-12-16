@@ -169,6 +169,7 @@ def check_trivial(
     calls = errors = 0
 
     for start in range(0, len(examples), batch_size):
+        logger.info("Triviality check: batch %d/%d", start // batch_size + 1, -(-len(examples) // batch_size))
         batch = list(examples[start : start + batch_size])
         ids = {str(i): ex for i, ex in enumerate(batch, start=1)}
         try:
@@ -220,6 +221,7 @@ def check_unanswerable(
     calls = errors = 0
 
     for start in range(0, len(examples), batch_size):
+        logger.info("Unanswerable check: batch %d/%d", start // batch_size + 1, -(-len(examples) // batch_size))
         batch = list(examples[start : start + batch_size])
         ids = {str(i): ex for i, ex in enumerate(batch, start=1)}
         blocks = []

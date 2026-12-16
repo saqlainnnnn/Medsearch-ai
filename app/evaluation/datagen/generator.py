@@ -198,7 +198,8 @@ class QuestionGenerator:
             else:
                 groups = _batches(type_jobs, self._batch_size)
 
-            for batch in groups:
+            for i, batch in enumerate(groups, start=1):
+                logger.info("Generating %s: batch %d/%d", qtype.value, i, len(groups))
                 outcome.calls += 1
                 try:
                     self._run_batch(qtype, batch, outcome)
