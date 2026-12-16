@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app.core.timing import record_stages
+from app.observability.tracing import SpanHandle, get_tracer
 from app.evaluation.judge import AnswerJudge, JudgeError
 from app.evaluation.metrics import (
     citation_scores,
@@ -208,26 +209,67 @@ def aggregate_retrieval(
     return out
 
 
+def _example_trace(
+    kind: str,
+    example: EvalExample,
+    tags: Sequence[str],
+    config_name: str,
+):
+    """
+    One trace per eval example, tagged so a run (tag "run:<id>") and a
+    configuration (tag "config:<name>") can be filtered in the tracer UI.
+    """
+    return get_tracer().trace(
+        f"eval.{kind}",
+        input={"question": example.question},
+        tags=[*tags, kind, f"config:{config_name}"],
+        metadata={"example_id": example.id, "type": example.type.value, "config": config_name},
+    )
+
+
+def _score_all(span: SpanHandle, scores: dict[str, float | None]) -> None:
+    for name, value in scores.items():
+        if value is not None:
+            span.score(name, float(value))
+
+
 def evaluate_retrieval(
     examples: Sequence[EvalExample],
     config: RetrievalConfig,
     ks: Sequence[int] = DEFAULT_KS,
+    *,
+    trace_tags: Sequence[str] = (),
 ) -> dict[str, Any]:
     """
     Retrieval metrics and stage latency for one configuration.
     Examples without evidence (unanswerable) are skipped.
+
+    Each example is traced (see `_example_trace`) with its metrics at
+    the largest k as scores.
     """
     records: list[dict[str, Any]] = []
     latency: dict[str, list[float]] = defaultdict(list)
+    score_k = max(ks)
 
     for example in examples:
         if not example.evidence:
             continue
-        started = time.perf_counter()
-        with record_stages() as stages:
-            result = config.search(retrieval_query(example))
-        _merge_stages(latency, stages, (time.perf_counter() - started) * 1000)
-        records.append(_example_retrieval_record(example, result, ks))
+        with _example_trace("retrieval", example, trace_tags, config.name) as root:
+            started = time.perf_counter()
+            with record_stages() as stages:
+                result = config.search(retrieval_query(example))
+            _merge_stages(latency, stages, (time.perf_counter() - started) * 1000)
+            record = _example_retrieval_record(example, result, ks)
+            root.update(output={"retrieved": record["retrieved"], "first_relevant_rank": record["first_relevant_rank"]})
+            _score_all(
+                root,
+                {
+                    f"{name.removesuffix('_at_k')}@{score_k}": value
+                    for name, value in record["metrics"][score_k].items()
+                    if isinstance(value, (int, float)) and not isinstance(value, bool)
+                },
+            )
+        records.append(record)
 
     return {
         "name": config.name,
@@ -319,7 +361,12 @@ class GenerationEvaluator:
         sut_llm: BaseLLM,
         judge: AnswerJudge,
         final_k: int,
+        *,
+        trace_tags: Sequence[str] = (),
+        config_name: str = "production",
     ) -> None:
+        self._trace_tags = tuple(trace_tags)
+        self._config_name = config_name
         self._search = search
         self._sut = RecordingLLM(sut_llm)
         self._generation = GenerationService(self._sut)
@@ -329,6 +376,34 @@ class GenerationEvaluator:
         self.judge_usage = TokenUsage()
 
     def evaluate_one(
+        self,
+        example: EvalExample,
+        latency: dict[str, list[float]],
+    ) -> GenerationRecord:
+        """
+        Answer and judge one example inside its own trace; the judge's
+        scores and citation precision/recall become trace scores.
+        """
+        with _example_trace("generation", example, self._trace_tags, self._config_name) as root:
+            record = self._evaluate_one(example, latency)
+            root.update(
+                output={"answer": record.answer, "cited": record.cited, "error": record.error},
+            )
+            _score_all(
+                root,
+                {
+                    "faithfulness": record.faithfulness,
+                    "groundedness": record.groundedness,
+                    "relevance": record.relevance,
+                    "correctness": record.correctness,
+                    "citation_precision": record.citation_precision,
+                    "citation_recall": record.citation_recall,
+                    "is_refusal": None if record.is_refusal is None else float(record.is_refusal),
+                },
+            )
+        return record
+
+    def _evaluate_one(
         self,
         example: EvalExample,
         latency: dict[str, list[float]],

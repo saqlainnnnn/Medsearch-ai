@@ -1,0 +1,13 @@
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  # The API in docker compose, and the same API run on the host
+  # (uvicorn app.main:app --port 8000); whichever is up is scraped.
+  - job_name: medsearch
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["api:8000"]
+        labels: {deployment: compose}
+      - targets: ["host.docker.internal:8000"]
+        labels: {deployment: host}

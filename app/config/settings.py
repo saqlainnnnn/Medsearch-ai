@@ -148,6 +148,32 @@ class Settings(BaseSettings):
     # ==========================
 
     log_level: str = Field(default="INFO")
+    log_format: Literal["json", "text"] | None = Field(
+        default=None,
+        description=(
+            "json: one object per line, for log shippers. text: for local "
+            "reading. Unset: json for the API server, text for CLIs."
+        ),
+    )
+
+    # ==========================
+    # Observability
+    # ==========================
+
+    metrics_enabled: bool = Field(default=True, description="Serve Prometheus metrics at /metrics.")
+
+    # Tracing is on only when both keys are set; otherwise a no-op tracer.
+    langfuse_public_key: SecretStr | None = Field(default=None)
+    langfuse_secret_key: SecretStr | None = Field(default=None)
+    langfuse_host: str = Field(default="https://cloud.langfuse.com")
+    langfuse_environment: str = Field(default="development")
+    trace_content: bool = Field(
+        default=True,
+        description=(
+            "Send question, prompt and answer text (PII-redacted) to the "
+            "tracer. False sends only names, timings, usage and metadata."
+        ),
+    )
 
     @model_validator(mode="after")
     def _check_consistency(self) -> "Settings":

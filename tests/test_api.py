@@ -6,6 +6,8 @@ from fastapi.testclient import TestClient
 
 from app.llm.exceptions import LLMError, LLMQuotaExceededError
 from app.main import create_app
+from app.observability.metrics import Metrics
+from app.observability.tracing import NoopTracer, get_tracer
 from app.schemas.api import Citation, MedicalAnswer, QueryRequest
 from app.schemas.document import Chunk
 from app.schemas.index import ChunkerConfig, IndexManifest
@@ -48,8 +50,11 @@ def manifest() -> IndexManifest:
 
 
 @contextmanager
-def client_for(factory):
-    with TestClient(create_app(factory)) as client:
+def client_for(factory, *, metrics: Metrics | None = None, tracer=None, **kwargs):
+    # A fresh registry and an explicit tracer, so tests never share
+    # counters or pick up Langfuse keys from a developer's .env.
+    app = create_app(factory, metrics=metrics or Metrics(), tracer=tracer or NoopTracer(), **kwargs)
+    with TestClient(app) as client:
         yield client
 
 
@@ -147,3 +152,67 @@ def test_query_service_without_sources_keeps_answer_text() -> None:
 
     assert response.answer.answer == "Answer [1]."
     assert response.answer.citations == []
+
+
+# -----------------------------
+# Observability
+# -----------------------------
+
+
+def test_request_id_is_generated_or_propagated(graph: Mock) -> None:
+    with client_for(lambda: QueryService(graph, manifest())) as client:
+        generated = client.get("/health").headers["X-Request-ID"]
+        propagated = client.get("/health", headers={"X-Request-ID": "gw-7"}).headers["X-Request-ID"]
+        replaced = client.get("/health", headers={"X-Request-ID": "has space"}).headers["X-Request-ID"]
+
+    assert len(generated) == 32
+    assert propagated == "gw-7"
+    assert replaced != "has space"
+
+
+def test_metrics_endpoint_uses_route_templates(graph: Mock) -> None:
+    with client_for(lambda: QueryService(graph, manifest())) as client:
+        client.post("/query", json={"question": "First-line drug?"})
+        client.get("/no/such/path?email=a@b.co")
+        body = client.get("/metrics").text
+
+    assert 'medsearch_http_requests_total{method="POST",route="/query",status="200"} 1.0' in body
+    assert 'route="unmatched",status="404"' in body
+    assert "a@b.co" not in body and "/no/such" not in body
+    assert 'medsearch_index_info{chunker="SectionAwareChunker",embedding_model="bge",version="v1"} 1.0' in body
+    assert 'medsearch_index_chunks 10.0' in body
+
+
+def test_metrics_can_be_disabled(graph: Mock) -> None:
+    with client_for(lambda: QueryService(graph, manifest()), metrics_enabled=False) as client:
+        assert client.get("/metrics").status_code == 404
+
+
+def test_query_is_one_trace_with_request_id(graph: Mock) -> None:
+    from tests.observability.fakes import RecordingTracer
+
+    tracer, metrics = RecordingTracer(), Metrics()
+    with client_for(lambda: QueryService(graph, manifest(), metrics=metrics), tracer=tracer, metrics=metrics) as client:
+        assert get_tracer() is tracer  # installed for the app's lifetime
+        response = client.post("/query", json={"question": "First-line drug?"}, headers={"X-Request-ID": "r-1"})
+
+    (trace,) = tracer.traces
+    assert trace.name == "query" and trace.tags == ["api"]
+    assert trace.input == {"question": "First-line drug?", "top_k": None}
+    assert trace.metadata == {"request_id": "r-1", "index_version": "v1"}
+    assert trace.output["grounded"] is True and trace.output["citations"] == [1]
+    assert response.headers["X-Request-ID"] == "r-1"
+    assert tracer.flushed == 1  # flushed at shutdown
+    assert get_tracer() is not tracer  # and uninstalled
+    assert 'medsearch_answers_total{grounded="true"} 1.0' in metrics.render().decode()
+
+
+def test_failed_query_marks_the_trace(graph: Mock) -> None:
+    from tests.observability.fakes import RecordingTracer
+
+    graph.invoke.side_effect = LLMError("boom")
+    tracer = RecordingTracer()
+    with client_for(lambda: QueryService(graph, manifest()), tracer=tracer) as client:
+        assert client.post("/query", json={"question": "q?"}).status_code == 502
+
+    assert "boom" in tracer.traces[0].error

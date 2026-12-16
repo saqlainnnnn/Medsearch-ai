@@ -59,7 +59,7 @@ def main() -> None:
     parser.add_argument("-q", "--question", help="Ask one question and exit.")
     args = parser.parse_args()
 
-    setup_logging()
+    setup_logging(default_format="text")
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
     print(f"{RULE}\nMedSearch AI Demo\n{RULE}")
