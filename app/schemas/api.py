@@ -61,14 +61,18 @@ class QueryRequest(BaseModel):
     question: str = Field(
         ...,
         min_length=1,
+        max_length=2000,
         description="Medical question asked by the user.",
     )
 
-    top_k: int = Field(
-        default=5,
+    top_k: int | None = Field(
+        default=None,
         ge=1,
         le=20,
-        description="Maximum number of chunks to retrieve.",
+        description=(
+            "Contexts to send to the LLM. Default: the server's setting "
+            "(FINAL_TOP_K, or PARENT_TOP_K with parent-child retrieval)."
+        ),
     )
 
     include_sources: bool = Field(

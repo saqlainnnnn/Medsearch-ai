@@ -45,7 +45,7 @@ class TestQueryRequest:
         )
 
         assert request.question == "What is diabetes?"
-        assert request.top_k == 5
+        assert request.top_k is None  # server default
         assert request.include_sources is True
 
     def test_custom_top_k(self):

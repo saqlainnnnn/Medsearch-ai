@@ -139,3 +139,27 @@ def build_search_service(
         final_k=final_k or (config.parent_top_k if use_parents else config.final_top_k),
         expander=ParentExpander(components.parents) if use_parents else None,
     )
+
+
+def build_query_service(config: Settings):
+    """
+    Everything /query needs: the current index (built from the source
+    PDFs if missing or incompatible), reranker, LLM and the LangGraph
+    workflow. Loads models; call once at startup.
+    """
+    from app.graph.builder import build_graph
+    from app.llm.factory import create_llm
+    from app.retrieval.reranker.cross_encoder import CrossEncoderReranker
+    from app.services.generation import GenerationService
+    from app.services.query import QueryService
+
+    components = build_retrieval_components(config)
+    manifest, _ = components.indexing.load_or_build(Path(config.raw_data_dir))
+    search = build_search_service(
+        config, components, reranker=CrossEncoderReranker(config.reranker_model)
+    )
+    graph = build_graph(
+        search_service=search,
+        generation_service=GenerationService(llm=create_llm(config)),
+    )
+    return QueryService(graph, manifest)
