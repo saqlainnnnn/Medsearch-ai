@@ -1,0 +1,7 @@
+For each item, decide whether the CANDIDATE answer conveys the same key facts as the REFERENCE answer, specifically enough that a reader would learn the reference's answer (exact numbers must match when the reference gives numbers). Vague, generic, partially correct or "I don't know" answers are NOT correct.
+
+ITEMS:
+{items}
+
+Return only JSON:
+{{"grades": [{{"id": "1", "correct": false}}]}}

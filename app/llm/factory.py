@@ -1,16 +1,28 @@
 from __future__ import annotations
 
+from typing import Any
+
 from app.config.settings import Settings
 from app.llm.base import BaseLLM
 from app.llm.exceptions import LLMConfigurationError
+from app.llm.rate_limit import SlidingWindowRateLimiter
 
 
-def create_llm(config: Settings) -> BaseLLM:
+def create_llm(
+    config: Settings,
+    *,
+    model: str | None = None,
+    temperature: float | None = None,
+    max_tokens: int | None = None,
+    extra_params: dict[str, Any] | None = None,
+    rate_limiter: SlidingWindowRateLimiter | None = None,
+) -> BaseLLM:
     """
     Build the LLM selected by `config.llm_provider`.
 
-    Only the selected provider's SDK is imported and only its key is
-    required, so a missing key for another provider is harmless.
+    Keyword overrides let callers that need a different role (e.g. an
+    eval judge at temperature 0) reuse the provider wiring. Only the
+    selected provider's SDK is imported and only its key is required.
 
     Raises
     ------
@@ -19,12 +31,14 @@ def create_llm(config: Settings) -> BaseLLM:
     """
     provider = config.llm_provider
 
-    common = {
-        "model": config.llm_model,
-        "temperature": config.llm_temperature,
-        "max_tokens": config.llm_max_tokens,
+    common: dict[str, Any] = {
+        "model": model or config.llm_model,
+        "temperature": config.llm_temperature if temperature is None else temperature,
+        "max_tokens": max_tokens or config.llm_max_tokens,
         "timeout_seconds": config.llm_timeout_seconds,
         "max_retries": config.llm_max_retries,
+        "rate_limiter": rate_limiter,
+        "extra_params": extra_params,
     }
 
     if provider == "cerebras":

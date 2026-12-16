@@ -58,7 +58,7 @@ def build_retrieval_components(config: Settings) -> RetrievalComponents:
 
     pipeline = RetrievalPipeline(
         embedder=embedder,
-        hybrid_retriever=HybridRetriever(
+        retriever=HybridRetriever(
             dense_retriever=FAISSDenseRetriever(),
             sparse_retriever=BM25Retriever(),
             rrf=ReciprocalRankFusion(k=config.rrf_k),

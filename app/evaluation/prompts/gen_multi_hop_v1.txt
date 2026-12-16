@@ -1,0 +1,16 @@
+You are writing evaluation questions for a medical document search system. The system answers questions by retrieving passages from these documents.
+
+Below are {n} pairs of passages. Both passages of a pair come from the same document but from different pages. For EACH pair write one question that can only be answered by combining information from BOTH passages A and B (for example comparing two figures, or linking a risk factor in A to a recommendation in B). If a pair has no sensible connection, still write the best question you can that needs both.
+
+Rules:
+- Never say "passage A", "the text", "the document"; name the subjects instead. The question must make sense on its own.
+- Do not copy phrases of 5 or more words from the passages into the question.
+- "evidence": exactly one quote from A and one from B, copied EXACTLY, character for character, each at least 6 words. No "...", no merged sentences.
+- "reference_answer": 1-3 sentences combining both passages.
+- "difficulty": "medium" or "hard".
+
+PAIRS:
+{passages}
+
+Return only JSON:
+{{"items": [{{"pair_id": "Q1", "question": "...", "reference_answer": "...", "evidence": [{{"passage": "A", "quote": "exact quote"}}, {{"passage": "B", "quote": "exact quote"}}], "difficulty": "hard"}}]}}
