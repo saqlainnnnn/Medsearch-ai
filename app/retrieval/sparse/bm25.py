@@ -85,7 +85,7 @@ class BM25Retriever(BaseSparseRetriever):
 
         try:
             corpus = [
-                self._tokenize(chunk.content)
+                self._tokenize(chunk.index_text)
                 for chunk in chunks
             ]
 

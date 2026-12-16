@@ -76,6 +76,30 @@ class PageSpan(BaseModel):
         return self
 
 
+class SectionSpan(BaseModel):
+    """
+    Character range of one section of Document.content, from its heading
+    up to the next heading. Half-open, like PageSpan.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(..., description="The section's own heading.")
+    level: int = Field(..., ge=1, description="1 = largest heading style.")
+    path: list[str] = Field(
+        default_factory=list,
+        description="Headings from the top level down to this section.",
+    )
+    start_char: int = Field(..., ge=0)
+    end_char: int = Field(..., ge=0)
+
+    @model_validator(mode="after")
+    def _check_range(self) -> SectionSpan:
+        if self.end_char < self.start_char:
+            raise ValueError("end_char must be >= start_char.")
+        return self
+
+
 class Document(BaseModel):
     """
     Represents one processed medical document.
@@ -101,6 +125,14 @@ class Document(BaseModel):
         description=(
             "Where each PDF page sits in `content`. Empty when the document "
             "did not come from a paginated source."
+        ),
+    )
+
+    sections: list[SectionSpan] = Field(
+        default_factory=list,
+        description=(
+            "Sections in order, from a layout-aware loader. Empty when no "
+            "headings were detected."
         ),
     )
 
@@ -192,7 +224,24 @@ class Chunk(BaseModel):
 
     section: str | None = Field(
         default=None,
-        description="Document section."
+        description="Section path, e.g. \"PRINCIPLE 1 > Screening tests\"."
+    )
+
+    context: str | None = Field(
+        default=None,
+        description=(
+            "Short header (document title and section path) prepended to "
+            "the content when indexing, so a chunk that never names its "
+            "topic can still be found by it. Not shown to the LLM."
+        ),
+    )
+
+    parent_id: UUID | None = Field(
+        default=None,
+        description=(
+            "The larger parent passage this chunk belongs to, for "
+            "parent-child retrieval."
+        ),
     )
 
     token_count: int = Field(
@@ -203,6 +252,15 @@ class Chunk(BaseModel):
             "model's tokenizer (special tokens excluded)."
         ),
     )
+
+    @property
+    def index_text(self) -> str:
+        """
+        Text the retrievers index: context header plus content.
+        """
+        if self.context:
+            return f"{self.context}\n{self.content}"
+        return self.content
 
     @model_validator(mode="after")
     def _check_pages(self) -> Chunk:
@@ -250,3 +308,7 @@ class IngestedDocument(BaseModel):
     )
     page_count: int = Field(..., ge=0, description="Pages in the source file.")
     embedded_chunks: list[EmbeddedChunk] = Field(default_factory=list)
+    parents: list[Chunk] = Field(
+        default_factory=list,
+        description="Parent passages (not indexed), when the chunker makes them.",
+    )

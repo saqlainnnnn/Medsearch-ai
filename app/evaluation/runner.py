@@ -161,6 +161,7 @@ def _example_retrieval_record(
         for k in ks
     }
     first_hit = next((i + 1 for i, matched in enumerate(rel) if matched), None)
+    token_counts = [c.token_count for c in chunks]
     return {
         "id": example.id,
         "type": example.type.value,
@@ -175,6 +176,9 @@ def _example_retrieval_record(
             for i, rc in enumerate(result.retrieved_chunks[: max(ks)])
         ],
         "metrics": metrics,
+        # What reaching k contexts costs in LLM input: parent passages buy
+        # recall with tokens, and this makes that trade visible.
+        "context_tokens": {k: sum(token_counts[:k]) for k in ks},
     }
 
 
@@ -198,6 +202,9 @@ def aggregate_retrieval(
                 RetrievalMetrics.model_validate(r["metrics"][k]) for r in items
             )
             out[group][f"@{k}"] = mean.model_dump() if mean else None
+            out[group][f"context_tokens@{k}"] = (
+                statistics.fmean(r["context_tokens"][k] for r in items) if items else None
+            )
     return out
 
 

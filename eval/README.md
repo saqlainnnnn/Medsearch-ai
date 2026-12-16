@@ -78,7 +78,13 @@ reranker changes between them.
 | `bm25` | BM25 | – |
 | `dense` | bge-small + FAISS | – |
 | `hybrid` | BM25 + dense, RRF | – |
-| `hybrid_rerank` (production) | hybrid, top 30 | cross-encoder |
+| `hybrid_rerank` | hybrid, top 30 | cross-encoder |
+| `hybrid_rerank_parent` | hybrid, top 30 | cross-encoder, then each hit replaced by its parent passage (deduplicated) |
+
+`hybrid_rerank_parent` runs when the index was built with
+`CHUNKER=section`. Parent passages are about 4x larger than chunks, so
+compare it at equal context budget: the results table reports
+`Tokens@k`, the context tokens the top k results would cost.
 
 Metrics are reported at k ∈ {1, 3, 5, 10}, overall and per question type.
 
@@ -104,8 +110,9 @@ no conversation memory. That gap is part of what they measure.
 
 ### Generation
 
-Generation is evaluated on `hybrid_rerank` with the app's `FINAL_TOP_K`
-contexts. One judge call per answer, with a fixed, versioned prompt
+Generation is evaluated on the production config: `hybrid_rerank`
+with `FINAL_TOP_K` contexts, or `hybrid_rerank_parent` with
+`PARENT_TOP_K` passages when `PARENT_CHILD_RETRIEVAL` is on. One judge call per answer, with a fixed, versioned prompt
 (`app/evaluation/prompts/judge_answer_v1.txt`) at temperature 0. The
 prompt's SHA-256 is stored with the results.
 

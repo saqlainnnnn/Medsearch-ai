@@ -101,7 +101,7 @@ def sample_chunk(sample_document: Document) -> Chunk:
 
 @pytest.fixture
 def sample_pdf_path() -> Path:
-    return Path("assets/sample_pdfs/diabetes.pdf")
+    return Path("data/raw/Guiding-Principles.pdf")
 
 
 @pytest.fixture

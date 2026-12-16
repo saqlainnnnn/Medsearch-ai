@@ -3,7 +3,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from app.indexing.exceptions import IndexMismatchError, IndexNotFoundError
+from app.indexing.store import IndexStore
+from app.retrieval.parents import ParentStore
 from app.schemas.document import (
     Chunk,
     Document,
@@ -12,114 +13,238 @@ from app.schemas.document import (
     IngestedDocument,
 )
 from app.schemas.index import ChunkerConfig
-from app.services.indexing import IndexingError, IndexingService
+from app.services.indexing import IndexingError, IndexingService, scan_sources
 
-CHUNKER = ChunkerConfig(name="RecursiveChunker", chunk_size=256, chunk_overlap=32)
+CHUNKER = ChunkerConfig(name="SectionAwareChunker", chunk_size=256, chunk_overlap=32)
 
 
-def ingested(name: str, n_chunks: int) -> IngestedDocument:
-    document = Document(
-        metadata=DocumentMetadata(title=name, source=f"{name}.pdf"),
-        content="text",
-    )
-    return IngestedDocument(
-        document=document,
-        sha256="b" * 64,
-        page_count=1,
-        embedded_chunks=[
-            EmbeddedChunk(
-                chunk=Chunk(document_id=document.document_id, chunk_index=i, content=f"{name} {i}"),
-                embedding=[0.1, 0.2],
+class FakeIngestion:
+    """Makes one chunk per line of the file and one parent per file."""
+
+    def __init__(self) -> None:
+        self.ingested: list[list[str]] = []
+
+    def ingest_many(self, paths, sha256s=None):
+        self.ingested.append([Path(p).name for p in paths])
+        results = []
+        for path, digest in zip(paths, sha256s, strict=True):
+            path = Path(path)
+            lines = [line for line in path.read_text().splitlines() if line.strip()]
+            document = Document(
+                metadata=DocumentMetadata(title=path.stem, source=path.name),
+                content="\n".join(lines) or "x",
             )
-            for i in range(n_chunks)
-        ],
-    )
+            parent = Chunk(document_id=document.document_id, chunk_index=0, content="parent " + path.stem)
+            results.append(
+                IngestedDocument(
+                    document=document,
+                    sha256=digest,
+                    page_count=1,
+                    embedded_chunks=[
+                        EmbeddedChunk(
+                            chunk=Chunk(
+                                document_id=document.document_id,
+                                chunk_index=i,
+                                content=line,
+                                parent_id=parent.chunk_id,
+                            ),
+                            embedding=[float(len(line)), 1.0],
+                        )
+                        for i, line in enumerate(lines)
+                    ],
+                    parents=[parent] if lines else [],
+                )
+            )
+        return results
 
 
-def make_service(store: Mock, ingestion: Mock | None = None, pipeline: Mock | None = None):
-    ingestion = ingestion or Mock()
-    pipeline = pipeline or Mock()
+def make_service(tmp_path: Path, chunker: ChunkerConfig = CHUNKER, model: str = "model-a"):
+    ingestion = FakeIngestion()
+    pipeline = Mock()
+    parents = ParentStore()
     service = IndexingService(
         ingestion=ingestion,
         pipeline=pipeline,
-        store=store,
-        embedding_model="model-a",
-        chunker_config=CHUNKER,
+        store=IndexStore(tmp_path / "index"),
+        embedding_model=model,
+        chunker_config=chunker,
+        parents=parents,
     )
-    return service, ingestion, pipeline
+    return service, ingestion, pipeline, parents
 
 
 @pytest.fixture
-def pdf_dir(tmp_path) -> Path:
-    (tmp_path / "b.pdf").write_bytes(b"%PDF")
-    (tmp_path / "a.pdf").write_bytes(b"%PDF")
-    (tmp_path / "notes.txt").write_text("ignored")
-    return tmp_path
+def source(tmp_path) -> Path:
+    src = tmp_path / "raw"
+    src.mkdir()
+    (src / "a.pdf").write_text("alpha one\nalpha two\n")
+    (src / "b.pdf").write_text("beta one\n")
+    (src / "notes.txt").write_text("ignored")
+    return src
 
 
-def test_loads_existing_index_without_ingesting(pdf_dir) -> None:
-    store = Mock()
-    store.load.return_value = "manifest"
-    service, ingestion, _ = make_service(store)
+def test_first_update_ingests_everything(tmp_path, source) -> None:
+    service, ingestion, pipeline, parents = make_service(tmp_path)
 
-    manifest, built = service.load_or_build(pdf_dir)
+    result = service.update(source)
 
-    assert (manifest, built) == ("manifest", False)
-    store.load.assert_called_once()
-    assert store.load.call_args.kwargs["embedding_model"] == "model-a"
-    ingestion.ingest.assert_not_called()
-
-
-@pytest.mark.parametrize(
-    "error",
-    [IndexNotFoundError("none"), IndexMismatchError("other model")],
-)
-def test_builds_when_index_missing_or_incompatible(pdf_dir, error) -> None:
-    store = Mock()
-    store.load.side_effect = error
-    service, ingestion, pipeline = make_service(store)
-    ingestion.ingest.side_effect = [ingested("a", 2), ingested("b", 3)]
-    ingestion.build_manifest.return_value = "new-manifest"
-
-    manifest, built = service.load_or_build(pdf_dir)
-
-    assert (manifest, built) == ("new-manifest", True)
-    assert len(pipeline.build.call_args.args[0]) == 5
-    store.save.assert_called_once()
-    assert len(store.save.call_args.args[1]) == 5
+    assert result.written
+    assert result.changes.full_rebuild
+    assert sorted(result.changes.added) == ["a.pdf", "b.pdf"]
+    assert ingestion.ingested == [["a.pdf", "b.pdf"]]
+    assert result.manifest.chunk_count == 3
+    assert result.manifest.parent_count == 2
+    assert len(pipeline.build.call_args.args[0]) == 3
+    assert len(parents) == 2
 
 
-def test_rebuild_skips_loading(pdf_dir) -> None:
-    store = Mock()
-    service, ingestion, _ = make_service(store)
-    ingestion.ingest.return_value = ingested("a", 1)
+def test_unchanged_sources_write_no_new_version(tmp_path, source) -> None:
+    service, ingestion, _, _ = make_service(tmp_path)
+    first = service.update(source)
 
-    _, built = service.load_or_build(pdf_dir, rebuild=True)
+    second = service.update(source)
+
+    assert not second.written
+    assert second.manifest.version == first.manifest.version
+    assert len(ingestion.ingested) == 1
+    assert len(service.store.list_versions()) == 1
+
+
+def test_only_changed_and_new_files_are_ingested(tmp_path, source) -> None:
+    service, ingestion, _, _ = make_service(tmp_path)
+    service.update(source)
+    old = {c.content: c.chunk_id for c in service.store.read().chunks}
+
+    (source / "b.pdf").write_text("beta one\nbeta two\n")
+    (source / "c.pdf").write_text("gamma\n")
+    result = service.update(source)
+
+    assert ingestion.ingested[-1] == ["b.pdf", "c.pdf"]
+    assert result.changes.updated == ["b.pdf"]
+    assert result.changes.added == ["c.pdf"]
+    assert result.changes.unchanged == ["a.pdf"]
+    assert not result.changes.full_rebuild
+
+    stored = service.store.read()
+    assert stored.manifest.chunk_count == 5
+    # Unchanged document keeps its chunks (same ids) and vectors.
+    kept = {c.content: c.chunk_id for c in stored.chunks if c.content.startswith("alpha")}
+    assert kept == {k: v for k, v in old.items() if k.startswith("alpha")}
+    alpha_rows = [i for i, c in enumerate(stored.chunks) if c.content == "alpha one"]
+    assert stored.embeddings[alpha_rows[0]].tolist() == [9.0, 1.0]
+    assert stored.manifest.previous_version is not None
+
+
+def test_removed_files_are_dropped(tmp_path, source) -> None:
+    service, ingestion, _, parents = make_service(tmp_path)
+    service.update(source)
+
+    (source / "b.pdf").unlink()
+    result = service.update(source)
+
+    assert result.changes.removed == ["b.pdf"]
+    assert ingestion.ingested[-1] == []
+    assert [d.source for d in result.manifest.documents] == ["a.pdf"]
+    assert result.manifest.chunk_count == 2
+    assert len(parents) == 1
+
+
+def test_identical_files_are_indexed_once(tmp_path, source) -> None:
+    (source / "copy-of-a.pdf").write_bytes((source / "a.pdf").read_bytes())
+    service, ingestion, _, _ = make_service(tmp_path)
+
+    result = service.update(source)
+
+    assert result.duplicates == {"copy-of-a.pdf": "a.pdf"}
+    assert ingestion.ingested == [["a.pdf", "b.pdf"]]
+
+
+def test_chunker_change_forces_full_rebuild(tmp_path, source) -> None:
+    service, _, _, _ = make_service(tmp_path)
+    service.update(source)
+
+    other, ingestion, _, _ = make_service(
+        tmp_path, chunker=CHUNKER.model_copy(update={"chunk_size": 128})
+    )
+    result = other.update(source)
+
+    assert result.changes.full_rebuild
+    assert ingestion.ingested == [["a.pdf", "b.pdf"]]
+
+
+def test_full_flag_reingests_everything(tmp_path, source) -> None:
+    service, ingestion, _, _ = make_service(tmp_path)
+    service.update(source)
+
+    result = service.update(source, full=True)
+
+    assert result.written and result.changes.full_rebuild
+    assert ingestion.ingested[-1] == ["a.pdf", "b.pdf"]
+
+
+def test_load_or_build_loads_existing_index(tmp_path, source) -> None:
+    service, _, _, _ = make_service(tmp_path)
+    service.update(source)
+    fresh, ingestion, pipeline, parents = make_service(tmp_path)
+
+    manifest, built = fresh.load_or_build(source)
+
+    assert built is False
+    assert manifest.chunk_count == 3
+    assert ingestion.ingested == []
+    pipeline.load.assert_called_once()
+    assert len(parents) == 2
+
+
+def test_load_or_build_rebuilds_for_another_embedding_model(tmp_path, source) -> None:
+    make_service(tmp_path)[0].update(source)
+    other, ingestion, _, _ = make_service(tmp_path, model="model-b")
+
+    _, built = other.load_or_build(source)
 
     assert built is True
-    store.load.assert_not_called()
-
-
-def test_only_pdfs_are_ingested_in_sorted_order(pdf_dir) -> None:
-    store = Mock()
-    service, ingestion, _ = make_service(store)
-    ingestion.ingest.return_value = ingested("x", 1)
-
-    service.build(pdf_dir)
-
-    assert [c.args[0].name for c in ingestion.ingest.call_args_list] == ["a.pdf", "b.pdf"]
+    assert ingestion.ingested == [["a.pdf", "b.pdf"]]
 
 
 def test_empty_directory_raises(tmp_path) -> None:
-    service, _, _ = make_service(Mock())
+    service = make_service(tmp_path)[0]
+    (tmp_path / "empty").mkdir()
 
     with pytest.raises(IndexingError, match="No PDF files"):
-        service.build(tmp_path)
+        service.update(tmp_path / "empty")
 
 
-def test_no_extractable_text_raises(pdf_dir) -> None:
-    service, ingestion, _ = make_service(Mock())
-    ingestion.ingest.return_value = ingested("empty", 0)
+def test_no_extractable_text_raises(tmp_path) -> None:
+    src = tmp_path / "raw"
+    src.mkdir()
+    (src / "blank.pdf").write_text("\n")
+    service = make_service(tmp_path)[0]
 
     with pytest.raises(IndexingError, match="No text"):
-        service.build(pdf_dir)
+        service.update(src)
+
+
+def test_scan_sources_sorted_and_deduplicated(source) -> None:
+    (source / "0-copy.pdf").write_bytes((source / "b.pdf").read_bytes())
+
+    sources, duplicates = scan_sources(source)
+
+    assert list(sources) == ["0-copy.pdf", "a.pdf"]
+    assert duplicates == {"b.pdf": "0-copy.pdf"}
+
+
+def test_renamed_file_is_reused_not_reembedded(tmp_path, source) -> None:
+    service, ingestion, _, _ = make_service(tmp_path)
+    service.update(source)
+    old_ids = {c.chunk_id for c in service.store.read().chunks if c.content.startswith("beta")}
+
+    (source / "b.pdf").rename(source / "b-renamed.pdf")
+    result = service.update(source)
+
+    assert result.written
+    assert result.changes.renamed == {"b.pdf": "b-renamed.pdf"}
+    assert result.changes.removed == []
+    assert ingestion.ingested[-1] == []
+    stored = service.store.read()
+    assert {c.chunk_id for c in stored.chunks if c.content.startswith("beta")} == old_ids
+    assert sorted(d.source for d in stored.manifest.documents) == ["a.pdf", "b-renamed.pdf"]

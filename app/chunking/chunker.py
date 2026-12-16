@@ -4,6 +4,7 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from app.chunking.base import BaseChunker, TokenCounter
 from app.chunking.exceptions import ChunkingError
+from app.chunking.offsets import locate_pieces
 from app.schemas.document import Chunk, Document
 from app.schemas.index import ChunkerConfig
 
@@ -89,29 +90,14 @@ class RecursiveChunker(BaseChunker):
         """
 
         try:
-            texts = self._splitter.split_text(document.content)
+            pieces = locate_pieces(
+                self._splitter.split_text(document.content), document.content
+            )
 
             chunks: list[Chunk] = []
-            search_from = 0
 
-            for index, text in enumerate(texts):
-                start = document.content.find(text, search_from)
-
-                if start == -1:
-                    # The splitter strips whitespace but never rewrites
-                    # text, so a chunk is always a substring of the
-                    # content. Fail loudly if that ever stops being true.
-                    raise ChunkingError(
-                        f"Chunk {index} not found in document content."
-                    )
-
-                end = start + len(text)
-
-                # Chunk starts only move forward. Searching from just after
-                # the previous start lets overlapping chunks match.
-                search_from = start + 1
-
-                page_start, page_end = document.pages_for_range(start, end)
+            for index, (start, text) in enumerate(pieces):
+                page_start, page_end = document.pages_for_range(start, start + len(text))
 
                 chunks.append(
                     Chunk(
