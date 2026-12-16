@@ -22,6 +22,8 @@ transformers==4.54.1
 torch>=2.7.0
 faiss-cpu==1.11.0.post1
 rank-bm25==0.2.2
+# Porter2 stemming for the BM25 tokenizer (pure Python, no dependencies).
+snowballstemmer==3.0.1
 numpy==2.3.1
 
 # PDF parsing
