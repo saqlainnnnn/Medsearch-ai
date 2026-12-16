@@ -1,6 +1,6 @@
 # API + Prometheus + Grafana. See docs/observability.md.
 #
-#   docker compose up --build            # everything
+#   docker compose up --build            # everything; demo UI on http://localhost:8000
 #   docker compose up prometheus grafana # API running on the host instead
 #
 # Langfuse is not included: use Langfuse Cloud's free tier or its own
@@ -12,10 +12,12 @@ services:
     env_file: .env
     environment:
       LOG_FORMAT: json
+      LLM_CACHE_DIR: data/llm-cache
     ports:
       - "8000:8000"
     volumes:
       - ./data:/app/data
+      - ./eval/results:/app/eval/results:ro   # for the demo's Evaluation tab
       - hf-cache:/cache/huggingface
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
