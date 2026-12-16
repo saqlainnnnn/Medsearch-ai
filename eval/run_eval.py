@@ -10,9 +10,14 @@ Retrieval configs (all on the same loaded index):
     bm25           BM25 only
     dense          FAISS only
     hybrid         BM25 + FAISS fused with RRF
-    hybrid_rerank  hybrid, top-N candidates reranked by the cross-encoder (production)
+    hybrid_rerank  hybrid, top-N candidates reranked by the cross-encoder
+    hybrid_rerank_parent
+                   hybrid_rerank with each hit replaced by its parent
+                   passage (included when CHUNKER=section)
 
-Generation runs once, on hybrid_rerank, with the app's final_k contexts.
+Generation runs once, on the production config (hybrid_rerank_parent if
+PARENT_CHILD_RETRIEVAL is on, else hybrid_rerank), with the app's number
+of contexts.
 
 Writes eval/results/<run_id>.json (config, git SHA, dataset hash,
 per-example records) and <run_id>.md. LLM calls are cached on disk,
@@ -50,8 +55,9 @@ from app.llm.exceptions import LLMQuotaExceededError
 
 logger = logging.getLogger("eval.run_eval")
 
-ALL_CONFIGS = ("bm25", "dense", "hybrid", "hybrid_rerank")
-PRODUCTION_CONFIG = "hybrid_rerank"
+ALL_CONFIGS = ("bm25", "dense", "hybrid", "hybrid_rerank", "hybrid_rerank_parent")
+DEFAULT_CONFIGS = ("bm25", "dense", "hybrid", "hybrid_rerank")
+PRODUCTION_CONFIG = "hybrid_rerank_parent" if settings.parent_child_retrieval else "hybrid_rerank"
 DEFAULT_DATASET = Path("eval/datasets/v1.jsonl")
 RESULTS_DIR = Path("eval/results")
 
@@ -77,7 +83,7 @@ def build_configs(names: list[str], max_k: int) -> dict[str, Any]:
     """
     Retrieval configs sharing one loaded index and embedder.
     """
-    from app.bootstrap import build_retrieval_components
+    from app.bootstrap import build_retrieval_components, build_search_service
     from app.evaluation.runner import RetrievalConfig
     from app.retrieval.reranker.cross_encoder import CrossEncoderReranker
     from app.retrieval.reranker.identity import IdentityReranker
@@ -90,6 +96,9 @@ def build_configs(names: list[str], max_k: int) -> dict[str, Any]:
     hybrid = pipeline.retriever
 
     identity = IdentityReranker()
+    reranker = CrossEncoderReranker(settings.reranker_model) if any(n.startswith("hybrid_rerank") for n in names) else None
+    if "hybrid_rerank_parent" in names and not len(components.parents):
+        raise SystemExit("hybrid_rerank_parent needs an index with parent passages (CHUNKER=section).")
     builders = {
         "bm25": lambda: SearchService(
             pipeline.with_retriever(SparseOnlyRetriever(hybrid.sparse)),
@@ -102,11 +111,13 @@ def build_configs(names: list[str], max_k: int) -> dict[str, Any]:
         "hybrid": lambda: SearchService(
             pipeline, identity, candidate_k=max_k, final_k=max_k
         ),
-        "hybrid_rerank": lambda: SearchService(
-            pipeline,
-            CrossEncoderReranker(settings.reranker_model),
-            candidate_k=max(settings.top_k, max_k),
-            final_k=max_k,
+        "hybrid_rerank": lambda: build_search_service(
+            settings, components, reranker,
+            candidate_k=max(settings.top_k, max_k), final_k=max_k, parent_child=False,
+        ),
+        "hybrid_rerank_parent": lambda: build_search_service(
+            settings, components, reranker,
+            candidate_k=max(settings.top_k, max_k), final_k=max_k, parent_child=True,
         ),
     }
     descriptions = {
@@ -114,6 +125,7 @@ def build_configs(names: list[str], max_k: int) -> dict[str, Any]:
         "dense": f"{settings.embedding_model} + FAISS only",
         "hybrid": f"BM25 + dense, RRF (k={settings.rrf_k})",
         "hybrid_rerank": f"hybrid top {max(settings.top_k, max_k)} reranked by {settings.reranker_model}",
+        "hybrid_rerank_parent": "hybrid_rerank, each hit replaced by its parent passage (deduplicated)",
     }
 
     return {
@@ -133,7 +145,7 @@ def main() -> int:
         epilog=__doc__.split("\n\n", 1)[1],
     )
     parser.add_argument("--dataset", type=Path, default=DEFAULT_DATASET)
-    parser.add_argument("--configs", default=",".join(ALL_CONFIGS), help="Comma-separated subset of: " + ", ".join(ALL_CONFIGS))
+    parser.add_argument("--configs", default=",".join(DEFAULT_CONFIGS + (("hybrid_rerank_parent",) if settings.chunker == "section" else ())), help="Comma-separated subset of: " + ", ".join(ALL_CONFIGS))
     parser.add_argument("--ks", default=",".join(map(str, DEFAULT_KS)))
     parser.add_argument("--retrieval-only", action="store_true", help="Skip generation and judging (no LLM calls).")
     parser.add_argument("--limit", type=int, help="Only the first N examples (smoke tests).")
@@ -224,7 +236,7 @@ def main() -> int:
             search=configs[PRODUCTION_CONFIG].search,
             sut_llm=build_llm(settings, sut, args.cache_dir),
             judge=AnswerJudge(build_llm(settings, judge, args.cache_dir), prompt),
-            final_k=settings.final_top_k,
+            final_k=settings.parent_top_k if settings.parent_child_retrieval else settings.final_top_k,
         )
         logger.info("Generation: %d questions with %s, judged by %s", len(examples), sut.model, judge.model)
         try:

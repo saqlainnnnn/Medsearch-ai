@@ -3,7 +3,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 import re
 
-from app.ingestion.models import ParsedPage
+from app.ingestion.models import ParsedPage, TextBlock
 
 
 class BaseTextCleaner(ABC):
@@ -48,17 +48,28 @@ class MedicalTextCleaner(BaseTextCleaner):
         return text
 
     def clean(
-    self,
-    pages: list[ParsedPage],
-) -> list[ParsedPage]:
+        self,
+        pages: list[ParsedPage],
+    ) -> list[ParsedPage]:
         """
-        Clean every extracted page.
+        Clean every extracted page (and each of its blocks, if any).
         """
 
-        return [
-            ParsedPage(
-                page_number=page.page_number,
-                text=self._clean_text(page.text),
+        cleaned: list[ParsedPage] = []
+
+        for page in pages:
+            blocks = [
+                TextBlock(text=text, kind=block.kind, level=block.level)
+                for block in page.blocks
+                if (text := self._clean_text(block.text))
+            ]
+            text = (
+                "\n\n".join(b.text for b in blocks)
+                if page.blocks
+                else self._clean_text(page.text)
             )
-            for page in pages
-        ]
+            cleaned.append(
+                ParsedPage(page_number=page.page_number, text=text, blocks=blocks)
+            )
+
+        return cleaned

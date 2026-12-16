@@ -85,6 +85,55 @@ class Settings(BaseSettings):
     chunk_size_tokens: int = Field(default=256, ge=16)
     chunk_overlap_tokens: int = Field(default=32, ge=0)
 
+    pdf_loader: Literal["plain", "layout"] = Field(
+        default="layout",
+        description=(
+            "plain: page text only. layout: also detects headings and drops "
+            "running headers/footers (needed by the section chunker)."
+        ),
+    )
+    chunker: Literal["recursive", "section"] = Field(
+        default="section",
+        description=(
+            "recursive: one text stream, split by size. section: splits "
+            "within detected sections, skips back matter, makes parents."
+        ),
+    )
+    parent_chunk_tokens: int = Field(
+        default=1024,
+        ge=16,
+        description="Size of the parent passages the section chunker makes.",
+    )
+    contextual_headers: bool = Field(
+        default=True,
+        description="Index each chunk with its document title and section path.",
+    )
+    skip_back_matter: bool = Field(
+        default=True,
+        description="Leave reference lists, resources and acknowledgments out of the index.",
+    )
+    parent_child_retrieval: bool = Field(
+        default=False,
+        description=(
+            "Retrieve and rerank small chunks, then send the LLM the parent "
+            "passage around each hit. Needs chunker=section."
+        ),
+    )
+    parent_top_k: int = Field(
+        default=3,
+        ge=1,
+        description=(
+            "Parent passages sent to the LLM with parent-child retrieval "
+            "(they are ~4x larger than chunks, so fewer than final_top_k)."
+        ),
+    )
+    embedding_batch_size: int = Field(default=64, ge=1)
+    index_keep_versions: int = Field(
+        default=5,
+        ge=1,
+        description="Index versions kept on disk for rollback.",
+    )
+
     # ==========================
     # Paths
     # ==========================
@@ -109,6 +158,13 @@ class Settings(BaseSettings):
             )
         if self.chunk_overlap_tokens >= self.chunk_size_tokens:
             raise ValueError("chunk_overlap_tokens must be < chunk_size_tokens.")
+        if self.chunker == "section":
+            if self.pdf_loader != "layout":
+                raise ValueError("chunker=section needs pdf_loader=layout (it uses headings).")
+            if self.parent_chunk_tokens < self.chunk_size_tokens:
+                raise ValueError("parent_chunk_tokens must be >= chunk_size_tokens.")
+        if self.parent_child_retrieval and self.chunker != "section":
+            raise ValueError("parent_child_retrieval needs chunker=section.")
         return self
 
 

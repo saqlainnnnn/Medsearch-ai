@@ -30,9 +30,9 @@ def make_service(document: Document, n_chunks: int = 1):
         Chunk(document_id=document.document_id, chunk_index=i, content=f"c{i}")
         for i in range(n_chunks)
     ]
-    chunker.chunk.return_value = chunks
+    chunker.chunk_with_parents.return_value = (chunks, [])
     chunker.config = ChunkerConfig(name="RecursiveChunker", chunk_size=256, chunk_overlap=32)
-    embedder.embed.return_value = [EmbeddedChunk(chunk=c, embedding=[0.1]) for c in chunks]
+    embedder.embed.side_effect = lambda cs, batch_size: [EmbeddedChunk(chunk=c, embedding=[0.1]) for c in cs]
     embedder.model_name = "model-a"
     embedder.dimension = 384
 
@@ -62,7 +62,7 @@ def test_ingestion_pipeline(tmp_path) -> None:
     loader.load.assert_called_once_with(pdf)
     cleaner.clean.assert_called_once_with(["page1", "page2"])
     parser.parse.assert_called_once_with(["clean page1", "clean page2"], pdf)
-    chunker.chunk.assert_called_once_with(document)
+    chunker.chunk_with_parents.assert_called_once_with(document)
     embedder.embed.assert_called_once()
 
 
@@ -84,18 +84,27 @@ def test_sha256_file_reads_in_blocks(tmp_path) -> None:
     assert sha256_file(path, block_size=1024) == hashlib.sha256(data).hexdigest()
 
 
-def test_build_manifest(tmp_path) -> None:
-    pdf = tmp_path / "guide.pdf"
-    pdf.write_bytes(b"%PDF")
-    service, _ = make_service(make_document(), n_chunks=3)
+def test_ingest_many_embeds_all_documents_in_one_batch(tmp_path) -> None:
+    pdfs = []
+    for name in ("a", "b"):
+        pdf = tmp_path / f"{name}.pdf"
+        pdf.write_bytes(name.encode())
+        pdfs.append(pdf)
+    first, second = make_document(), make_document()
+    service, (_, _, parser, chunker, embedder) = make_service(first)
+    parser.parse.side_effect = [first, second]
+    parent = Chunk(document_id=second.document_id, chunk_index=0, content="parent")
+    chunker.chunk_with_parents.side_effect = [
+        ([Chunk(document_id=first.document_id, chunk_index=i, content=f"a{i}") for i in range(2)], []),
+        ([Chunk(document_id=second.document_id, chunk_index=0, content="b0")], [parent]),
+    ]
 
-    manifest = service.build_manifest([service.ingest(pdf)])
+    results = service.ingest_many(pdfs, sha256s=["1" * 64, "2" * 64])
 
-    assert manifest.embedding_model == "model-a"
-    assert manifest.embedding_dimension == 384
-    assert manifest.chunker.unit == "tokens"
-    assert manifest.chunk_count == 3
-    assert manifest.documents[0].title == "Guide"
-    assert manifest.documents[0].chunk_count == 3
-    assert manifest.documents[0].page_count == 2
-    assert len(manifest.documents[0].sha256) == 64
+    embedder.embed.assert_called_once()
+    assert [c.content for c in embedder.embed.call_args.args[0]] == ["a0", "a1", "b0"]
+    assert embedder.embed.call_args.kwargs == {"batch_size": 64}
+    assert [len(r.embedded_chunks) for r in results] == [2, 1]
+    assert [r.sha256 for r in results] == ["1" * 64, "2" * 64]
+    assert results[1].parents == [parent]
+    assert results[1].embedded_chunks[0].chunk.content == "b0"

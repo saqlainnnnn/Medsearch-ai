@@ -76,6 +76,7 @@ class SentenceTransformerEmbedder(BaseEmbedder):
     def embed(
         self,
         chunks: Sequence[Chunk],
+        batch_size: int = 64,
     ) -> list[EmbeddedChunk]:
         """
         Generate embeddings for document chunks.
@@ -96,13 +97,16 @@ class SentenceTransformerEmbedder(BaseEmbedder):
             If embedding generation fails.
         """
         try:
+            # index_text = context header + content (just content when the
+            # chunker adds no header).
             texts = [
-                chunk.content
+                chunk.index_text
                 for chunk in chunks
             ]
 
             embeddings = self._model.encode(
                 texts,
+                batch_size=batch_size,
                 convert_to_numpy=True,
                 normalize_embeddings=True,
                 show_progress_bar=False,

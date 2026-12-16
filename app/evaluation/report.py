@@ -23,8 +23,8 @@ def _ms(value: float | None) -> str:
 
 def retrieval_table(results: dict[str, Any], k: int) -> list[str]:
     lines = [
-        f"| Config | n | Recall@{k} | Precision@{k} | MRR@{k} | nDCG@{k} | Hit@{k} | p50 ms | p95 ms |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+        f"| Config | n | Recall@{k} | Precision@{k} | MRR@{k} | nDCG@{k} | Hit@{k} | Tokens@{k} | p50 ms | p95 ms |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for config in results["retrieval"]:
         overall = config["metrics"].get(OVERALL)
@@ -35,7 +35,8 @@ def retrieval_table(results: dict[str, Any], k: int) -> list[str]:
         lines.append(
             f"| {config['name']} | {overall['n']} | {_fmt(m.get('recall_at_k'))} | "
             f"{_fmt(m.get('precision_at_k'))} | {_fmt(m.get('mrr'))} | {_fmt(m.get('ndcg'))} | "
-            f"{_fmt(m.get('hit_rate'))} | {_ms(total.get('p50'))} | {_ms(total.get('p95'))} |"
+            f"{_fmt(m.get('hit_rate'))} | {_ms(overall.get(f'context_tokens@{k}'))} | "
+            f"{_ms(total.get('p50'))} | {_ms(total.get('p95'))} |"
         )
     return lines
 

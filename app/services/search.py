@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from app.config.settings import settings
 from app.core.timing import timed
+from app.retrieval.parents import ParentExpander
 from app.retrieval.pipeline import RetrievalPipeline
 from app.retrieval.reranker.base import BaseReranker
 from app.schemas.retrieval import RetrievalResult, SearchQuery
@@ -24,6 +25,7 @@ class SearchService:
         reranker: BaseReranker,
         candidate_k: int | None = None,
         final_k: int | None = None,
+        expander: ParentExpander | None = None,
     ) -> None:
         """
         Parameters
@@ -33,11 +35,15 @@ class SearchService:
         final_k : int | None
             Chunks kept after reranking. Defaults to settings.final_top_k.
             A query can lower or raise it with SearchQuery.top_k.
+        expander : ParentExpander | None
+            For parent-child retrieval: all candidates are reranked, then
+            mapped to up to `final_k` distinct parent passages.
         """
         self._retrieval_pipeline = retrieval_pipeline
         self._reranker = reranker
         self._candidate_k = candidate_k or settings.top_k
         self._final_k = final_k or settings.final_top_k
+        self._expander = expander
 
         if self._final_k > self._candidate_k:
             raise ValueError(
@@ -78,8 +84,14 @@ class SearchService:
             reranked_chunks = self._reranker.rerank(
                 query=query.query,
                 chunks=retrieval_result.retrieved_chunks,
-                top_k=final_k,
+                # With parents, keep the full ranking: several top children
+                # can share one parent, so final_k children may yield
+                # fewer than final_k passages.
+                top_k=None if self._expander else final_k,
             )
+
+        if self._expander is not None:
+            reranked_chunks = self._expander.expand(reranked_chunks, final_k)
 
         return retrieval_result.model_copy(
             update={

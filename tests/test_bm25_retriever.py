@@ -177,3 +177,21 @@ def test_load_rejects_different_tokenizer(tmp_path, chunks: list[Chunk]) -> None
 def test_load_missing_config_raises(tmp_path, chunks: list[Chunk]) -> None:
     with pytest.raises(SparseRetrievalError, match="not found"):
         BM25Retriever().load(tmp_path, chunks)
+
+
+def test_context_header_is_searchable_but_not_returned_as_content() -> None:
+    from app.retrieval.sparse.bm25 import BM25Retriever
+    from app.schemas.document import Chunk
+
+    doc = "00000000-0000-0000-0000-000000000001"
+    chunks = [
+        Chunk(document_id=doc, chunk_index=0, content="Repeat every three years.", context="Guide > Screening"),
+        Chunk(document_id=doc, chunk_index=1, content="Metformin is first line.", context="Guide > Treatment"),
+        Chunk(document_id=doc, chunk_index=2, content="Insulin dosing varies.", context="Guide > Insulin"),
+    ]
+    retriever = BM25Retriever()
+    retriever.build(chunks)
+
+    top = retriever.search(query="screening", top_k=1)[0]
+
+    assert top.chunk.content == "Repeat every three years."

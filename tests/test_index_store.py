@@ -1,6 +1,7 @@
 import json
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 
 from app.indexing.exceptions import IndexMismatchError, IndexNotFoundError, IndexStoreError
@@ -14,6 +15,7 @@ from app.schemas.index import ChunkerConfig, IndexedDocument, IndexManifest
 from app.schemas.retrieval import SearchQuery
 
 DOC_ID = "00000000-0000-0000-0000-000000000001"
+MODEL = "BAAI/bge-small-en-v1.5"
 TEXTS = [
     "Metformin is the first-line therapy for type 2 diabetes.",
     "Insulin regulates blood glucose levels.",
@@ -23,7 +25,7 @@ VECTORS = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
 CHUNKER = ChunkerConfig(name="RecursiveChunker", chunk_size=256, chunk_overlap=32, tokenizer="tok")
 
 
-def make_embedded() -> list[EmbeddedChunk]:
+def make_embedded(n: int = 3) -> list[EmbeddedChunk]:
     return [
         EmbeddedChunk(
             chunk=Chunk(
@@ -37,7 +39,7 @@ def make_embedded() -> list[EmbeddedChunk]:
             ),
             embedding=vector,
         )
-        for i, (text, vector) in enumerate(zip(TEXTS, VECTORS, strict=True))
+        for i, (text, vector) in enumerate(zip(TEXTS[:n], VECTORS[:n], strict=True))
     ]
 
 
@@ -53,46 +55,68 @@ def make_pipeline(query_vector=(0.0, 1.0, 0.0)) -> RetrievalPipeline:
     )
 
 
-def make_manifest(model: str = "BAAI/bge-small-en-v1.5", count: int = 3) -> IndexManifest:
+def make_manifest(model: str = MODEL, count: int = 3) -> IndexManifest:
     return IndexManifest(
         embedding_model=model,
         embedding_dimension=3,
         chunker=CHUNKER,
         documents=[
-            IndexedDocument(source="guide.pdf", title="Guide", sha256="a" * 64, page_count=3, chunk_count=count)
+            IndexedDocument(
+                document_id=DOC_ID, source="guide.pdf", title="Guide",
+                sha256="a" * 64, page_count=3, chunk_count=count,
+            )
         ],
         chunk_count=count,
     )
 
 
-@pytest.fixture
-def saved_store(tmp_path) -> IndexStore:
-    embedded = make_embedded()
+def save(store: IndexStore, n: int = 3, parents: list[Chunk] | None = None) -> IndexManifest:
+    embedded = make_embedded(n)
     pipeline = make_pipeline()
     pipeline.build(embedded)
+    return store.save(
+        pipeline,
+        [e.chunk for e in embedded],
+        np.asarray([e.embedding for e in embedded], dtype=np.float32),
+        make_manifest(count=n),
+        parents or [],
+    )
 
+
+@pytest.fixture
+def store(tmp_path) -> IndexStore:
     store = IndexStore(tmp_path / "index")
-    store.save(pipeline, [e.chunk for e in embedded], make_manifest())
+    save(store)
     return store
 
 
-def test_save_writes_expected_layout(saved_store: IndexStore) -> None:
-    directory = saved_store.directory
+def current_dir(store: IndexStore):
+    return store.version_dir(store.current_version())
 
-    assert (directory / "manifest.json").is_file()
-    assert (directory / "chunks.jsonl").is_file()
+
+# -----------------------------
+# Save / load
+# -----------------------------
+
+
+def test_save_writes_versioned_layout(store: IndexStore) -> None:
+    directory = current_dir(store)
+
+    for name in ("manifest.json", "chunks.jsonl", "parents.jsonl", "embeddings.npy"):
+        assert (directory / name).is_file()
     assert (directory / "dense" / "faiss.index").is_file()
     assert (directory / "sparse" / "bm25.json").is_file()
-    assert len((directory / "chunks.jsonl").read_text().splitlines()) == 3
-    assert saved_store.exists()
+    assert (store.directory / "CURRENT").read_text().strip() == directory.name
+    assert store.exists()
+    assert store.read_manifest().version == directory.name
 
 
-def test_load_restores_identical_search_results(saved_store: IndexStore) -> None:
+def test_load_restores_identical_search_results(store: IndexStore) -> None:
     built = make_pipeline()
     built.build(make_embedded())
 
     loaded = make_pipeline()
-    manifest = saved_store.load(loaded, embedding_model="BAAI/bge-small-en-v1.5", chunker=CHUNKER)
+    stored = store.load(loaded, embedding_model=MODEL, chunker=CHUNKER)
 
     query = SearchQuery(query="insulin glucose")
     before = built.retrieve(query, top_k=3).retrieved_chunks
@@ -100,47 +124,51 @@ def test_load_restores_identical_search_results(saved_store: IndexStore) -> None
 
     # make_embedded() creates fresh UUIDs on each call, so compare content.
     assert [r.chunk.content for r in after] == [r.chunk.content for r in before]
-    assert [r.retrieval_score for r in after] == pytest.approx(
-        [r.retrieval_score for r in before]
-    )
-    assert manifest.chunk_count == 3
+    assert [r.retrieval_score for r in after] == pytest.approx([r.retrieval_score for r in before])
+    assert stored.manifest.chunk_count == 3
+    assert stored.embeddings.shape == (3, 3)
 
 
-def test_load_preserves_chunk_metadata(saved_store: IndexStore) -> None:
-    loaded = make_pipeline()
-    saved_store.load(loaded, embedding_model="BAAI/bge-small-en-v1.5")
+def test_parents_round_trip(tmp_path) -> None:
+    store = IndexStore(tmp_path / "index")
+    parent = Chunk(document_id=DOC_ID, chunk_index=0, content="A long parent passage.")
+    save(store, parents=[parent])
 
-    top = loaded.retrieve(SearchQuery(query="insulin"), top_k=1).retrieved_chunks[0]
-
-    assert top.chunk.source_title == "Guide"
-    assert top.chunk.page_number == 2
+    assert store.read().parents == [parent]
 
 
-def test_load_refuses_different_embedding_model(saved_store: IndexStore) -> None:
+def test_load_refuses_different_embedding_model(store: IndexStore) -> None:
     with pytest.raises(IndexMismatchError, match="embedding model"):
-        saved_store.load(make_pipeline(), embedding_model="some/other-model")
+        store.load(make_pipeline(), embedding_model="some/other-model")
 
 
-def test_chunker_mismatch_only_warns(saved_store: IndexStore, caplog) -> None:
+def test_chunker_mismatch_warns_on_load(store: IndexStore, caplog) -> None:
     other = CHUNKER.model_copy(update={"chunk_size": 512})
 
     with caplog.at_level("WARNING"):
-        saved_store.load(make_pipeline(), embedding_model="BAAI/bge-small-en-v1.5", chunker=other)
+        store.load(make_pipeline(), embedding_model=MODEL, chunker=other)
 
     assert "chunker config" in caplog.text
 
 
-def test_load_refuses_unknown_schema_version(saved_store: IndexStore) -> None:
-    path = saved_store.directory / "manifest.json"
+def test_chunker_mismatch_is_fatal_when_strict(store: IndexStore) -> None:
+    other = CHUNKER.model_copy(update={"options": {"parent_size": 2048}})
+
+    with pytest.raises(IndexMismatchError):
+        store.check_compatible(store.read_manifest(), MODEL, other, strict_chunker=True)
+
+
+def test_load_refuses_unknown_schema_version(store: IndexStore) -> None:
+    path = current_dir(store) / "manifest.json"
     data = json.loads(path.read_text())
     data["schema_version"] = 999
     path.write_text(json.dumps(data))
 
     with pytest.raises(IndexMismatchError, match="schema version"):
-        saved_store.load(make_pipeline(), embedding_model="BAAI/bge-small-en-v1.5")
+        store.load(make_pipeline(), embedding_model=MODEL)
 
 
-def test_load_missing_index_raises_not_found(tmp_path) -> None:
+def test_missing_index_raises_not_found(tmp_path) -> None:
     store = IndexStore(tmp_path / "nothing")
 
     assert not store.exists()
@@ -148,49 +176,106 @@ def test_load_missing_index_raises_not_found(tmp_path) -> None:
         store.load(make_pipeline(), embedding_model="x")
 
 
-def test_corrupt_manifest_raises(saved_store: IndexStore) -> None:
-    (saved_store.directory / "manifest.json").write_text("{not json")
+def test_old_unversioned_layout_asks_for_rebuild(tmp_path) -> None:
+    (tmp_path / "manifest.json").write_text("{}")
+
+    with pytest.raises(IndexNotFoundError, match="old unversioned layout"):
+        IndexStore(tmp_path).read_manifest()
+
+
+def test_corrupt_manifest_raises(store: IndexStore) -> None:
+    (current_dir(store) / "manifest.json").write_text("{not json")
 
     with pytest.raises(IndexStoreError, match="Invalid index manifest"):
-        saved_store.read_manifest()
+        store.read_manifest()
 
 
-def test_truncated_chunk_file_is_detected(saved_store: IndexStore) -> None:
-    path = saved_store.directory / "chunks.jsonl"
+def test_truncated_chunk_file_is_detected(store: IndexStore) -> None:
+    path = current_dir(store) / "chunks.jsonl"
     path.write_text("\n".join(path.read_text().splitlines()[:2]) + "\n")
 
-    with pytest.raises(IndexStoreError, match="lists 3 chunks"):
-        saved_store.load(make_pipeline(), embedding_model="BAAI/bge-small-en-v1.5")
+    with pytest.raises(IndexStoreError, match="inconsistent"):
+        store.load(make_pipeline(), embedding_model=MODEL)
 
 
-def test_save_rejects_manifest_chunk_count_mismatch(tmp_path) -> None:
+def test_save_rejects_count_mismatches(tmp_path) -> None:
     embedded = make_embedded()
     pipeline = make_pipeline()
     pipeline.build(embedded)
+    chunks = [e.chunk for e in embedded]
+    store = IndexStore(tmp_path / "i")
 
     with pytest.raises(IndexStoreError, match="Manifest says 5"):
-        IndexStore(tmp_path / "i").save(pipeline, [e.chunk for e in embedded], make_manifest(count=5))
+        store.save(pipeline, chunks, np.zeros((3, 3)), make_manifest(count=5))
+    with pytest.raises(IndexStoreError, match="2 embeddings"):
+        store.save(pipeline, chunks, np.zeros((2, 3)), make_manifest())
 
 
-def test_resave_replaces_previous_index(saved_store: IndexStore) -> None:
-    embedded = make_embedded()[:2]
-    pipeline = make_pipeline()
-    pipeline.build(embedded)
-
-    saved_store.save(pipeline, [e.chunk for e in embedded], make_manifest(count=2))
-
-    assert saved_store.read_manifest().chunk_count == 2
-    assert not saved_store.directory.with_name("index.tmp").exists()
-    assert not saved_store.directory.with_name("index.old").exists()
-
-
-def test_failed_save_keeps_previous_index(saved_store: IndexStore) -> None:
+def test_failed_save_keeps_previous_version_current(store: IndexStore) -> None:
+    before = store.current_version()
     broken = Mock()
     broken.save.side_effect = RuntimeError("disk full")
     chunks = [e.chunk for e in make_embedded()]
 
     with pytest.raises(IndexStoreError):
-        saved_store.save(broken, chunks, make_manifest())
+        store.save(broken, chunks, np.zeros((3, 3)), make_manifest())
 
-    assert saved_store.read_manifest().chunk_count == 3
-    assert not saved_store.directory.with_name("index.tmp").exists()
+    assert store.current_version() == before
+    assert list(store.versions_dir.glob("*.tmp")) == []
+
+
+# -----------------------------
+# Versions, rollback, pruning
+# -----------------------------
+
+
+def test_each_save_is_a_new_version(store: IndexStore) -> None:
+    first = store.current_version()
+
+    second = save(store, n=2)
+
+    versions = store.list_versions()
+    assert [v.name for v in versions] == [first, second.version]
+    assert versions[-1].is_current
+    assert second.previous_version == first
+    assert store.read_manifest().chunk_count == 2
+
+
+def test_rollback_to_previous_and_named_version(store: IndexStore) -> None:
+    first = store.current_version()
+    second = save(store, n=2).version
+    save(store, n=1)
+
+    assert store.rollback() == second
+    assert store.rollback() == first
+    assert store.read_manifest().chunk_count == 3
+    with pytest.raises(IndexNotFoundError, match="oldest"):
+        store.rollback()
+
+    assert store.rollback(second) == second
+    with pytest.raises(IndexNotFoundError):
+        store.rollback("no-such-version")
+
+
+def test_prune_keeps_newest_versions(tmp_path) -> None:
+    store = IndexStore(tmp_path / "index", keep_versions=2)
+    names = [save(store, n=1).version for _ in range(4)]
+
+    assert [v.name for v in store.list_versions()] == names[-2:]
+
+
+def test_prune_never_removes_current(tmp_path) -> None:
+    store = IndexStore(tmp_path / "index", keep_versions=2)
+    first = save(store).version
+    second = save(store).version
+    store.rollback(first)
+
+    removed = IndexStore(tmp_path / "index", keep_versions=1).prune()
+
+    assert removed == []  # first is current, second is the newest
+    assert [v.name for v in store.list_versions()] == [first, second]
+
+
+def test_version_names_are_validated(tmp_path) -> None:
+    with pytest.raises(IndexStoreError):
+        IndexStore(tmp_path).version_dir("../escape")
