@@ -53,8 +53,10 @@ class DenseOnlyRetriever(BaseRetriever):
 
 class SparseOnlyRetriever(BaseRetriever):
     """
-    BM25 alone (the query embedding is ignored).
+    BM25 alone (the query embedding is ignored, so not computed).
     """
+
+    uses_query_embedding = False
 
     def __init__(self, sparse_retriever: BaseSparseRetriever) -> None:
         self._sparse = sparse_retriever

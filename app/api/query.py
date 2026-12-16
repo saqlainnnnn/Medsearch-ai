@@ -6,8 +6,8 @@ import math
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from app.llm.exceptions import LLMError, LLMQuotaExceededError
-from app.schemas.api import QueryRequest, QueryResponse
-from app.services.query import QueryService
+from app.schemas.api import QueryRequest, QueryResponse, RetrievalMode, SearchRequest, SearchResponse
+from app.services.query import QueryService, UnknownModeError
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +40,8 @@ def query(
     """
     try:
         return service.answer(body)
+    except UnknownModeError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
     except LLMQuotaExceededError as exc:
         retry = math.ceil(exc.retry_after_seconds) if exc.retry_after_seconds else 60
         raise HTTPException(
@@ -53,3 +55,24 @@ def query(
             status.HTTP_502_BAD_GATEWAY,
             "The language model failed to produce an answer.",
         ) from exc
+
+
+@router.post("/search", response_model=SearchResponse)
+def search(
+    body: SearchRequest,
+    service: QueryService = Depends(get_query_service),
+) -> SearchResponse:
+    """
+    Retrieval only, in any mode: the ranked passages with scores and
+    stage timings. No LLM call, so it costs no model quota.
+    """
+    try:
+        return service.search(body)
+    except UnknownModeError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+
+
+@router.get("/modes", response_model=list[RetrievalMode])
+def modes(service: QueryService = Depends(get_query_service)) -> list[RetrievalMode]:
+    """Retrieval modes this server offers; `default` marks production."""
+    return service.modes()

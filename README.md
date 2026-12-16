@@ -26,6 +26,7 @@ curl -s localhost:8000/query -H 'Content-Type: application/json' \
 
 ## Contents
 
+- [Demo](#demo)
 - [Architecture](#architecture)
 - [Quick start](#quick-start)
 - [Evaluation](#evaluation)
@@ -34,6 +35,40 @@ curl -s localhost:8000/query -H 'Content-Type: application/json' \
 - [Design trade-offs](#design-trade-offs)
 - [Limitations](#limitations)
 - [Repository layout](#repository-layout)
+
+## Demo
+
+```bash
+python -m app.cli ingest                                   # build the index (once)
+LLM_CACHE_DIR=data/llm-cache uvicorn app.main:app --port 8000 --no-access-log
+# open http://localhost:8000
+```
+
+**Ask.** The answer cites passages as `[n]`; hover a marker to find the passage, click it to open the source. The bar shows where the time went per stage, and you can switch the retrieval mode per question. Questions the documents can't answer are refused.
+
+![Answer with citations, retrieved passages and stage timings](docs/images/demo-answer.png)
+
+**Check the citation.** The original PDF page is rendered with the cited passage highlighted.
+
+![Source viewer with the cited passage highlighted on the PDF page](docs/images/demo-source-viewer.png)
+
+**Compare retrievers.** One question goes through BM25, dense, hybrid, hybrid + rerank and parent-child, side by side. This view is retrieval only: no LLM call and no quota. Hovering a passage marks the same chunk in every column.
+
+![Five retrieval configurations side by side](docs/images/demo-compare.png)
+
+**Evaluation and System.** These tabs show the ablation, the bootstrap confidence intervals and recall against cost, then live health and Prometheus metrics.
+
+![Evaluation view](docs/images/demo-evaluation.png)
+
+The UI is static HTML, CSS and JS served by the API (`app/web/`), with no build step. Everything it shows comes from public endpoints:
+- `POST /query` (with `mode`);
+- `POST /search`;
+- `GET /modes`;
+- `GET /documents` and `GET /documents/{id}/pages/{n}.png?highlight=…`;
+- `GET /eval/summary`;
+- `/health` and `/metrics`.
+
+`LLM_CACHE_DIR` caches answers on disk, so a repeated demo question is instant and uses no quota. The UI marks cached answers as such.
 
 ## Architecture
 
@@ -125,11 +160,15 @@ uvicorn app.main:app --port 8000 --no-access-log
 | `python -m app.cli index list` | Versions, with `*` on the live one |
 | `python -m app.cli index rollback [version]` | Repoint `CURRENT` (default: the previous version) |
 | `GET /health` | Readiness, live index version, chunk count, models |
-| `POST /query` | `{question, top_k?, include_sources?}` → answer, citations, retrieved chunks |
+| `GET /` | Demo UI |
+| `POST /query` | `{question, mode?, top_k?, include_sources?}` → answer, citations, retrieved chunks, stage timings |
+| `POST /search` | `{question, mode?, top_k?}` → ranked passages, retrieval only (no LLM) |
+| `GET /modes` | Retrieval modes: `bm25`, `dense`, `hybrid`, `hybrid_rerank`, `hybrid_rerank_parent` |
+| `GET /documents`, `GET /documents/{id}/pages/{n}.png` | Indexed documents; a page rendered with `?highlight=` text marked |
 | `GET /metrics` | Prometheus metrics |
 | `docker compose up --build` | API + Prometheus + Grafana dashboard |
 
-Tests: `pytest` runs about 500 unit tests offline. `pytest -m integration` runs the ones that need model downloads or the network.
+Tests: `pytest` runs the 530+ unit tests offline. `pytest -m integration` runs the ones that need model downloads or the network.
 
 Configuration is in `.env` ([.env.example](.env.example) documents every setting). The main switches:
 - `CHUNKER`: `section` or `recursive`;
@@ -253,7 +292,7 @@ Production p50/p95 per stage comes from `medsearch_stage_duration_seconds` (Graf
 
 ```
 app/
-  api/            FastAPI routes: /health, /query
+  api/            FastAPI routes: /health, /query, /search, /modes, /documents, /eval/summary
   bootstrap.py    builds the object graph from settings
   chunking/       recursive and section-aware chunkers
   cli.py          ingest, index list/rollback
@@ -266,7 +305,8 @@ app/
   llm/            provider clients, rate limiter, retry, cache
   observability/  request IDs, JSON logs + redaction, metrics, tracing
   retrieval/      BM25, FAISS, hybrid + RRF, rerankers, parent expansion
-  services/       ingestion, indexing, search, generation, query
+  services/       ingestion, indexing, search, generation, query, documents
+  web/            demo UI (static HTML/CSS/JS, served at /)
 eval/             dataset generation, review, run_eval, judge validation
 docs/             observability guide, ADRs
 deploy/           Prometheus config, Grafana dashboard

@@ -197,9 +197,9 @@ def test_query_is_one_trace_with_request_id(graph: Mock) -> None:
         response = client.post("/query", json={"question": "First-line drug?"}, headers={"X-Request-ID": "r-1"})
 
     (trace,) = tracer.traces
-    assert trace.name == "query" and trace.tags == ["api"]
+    assert trace.name == "query" and trace.tags == ["api", "mode:default"]
     assert trace.input == {"question": "First-line drug?", "top_k": None}
-    assert trace.metadata == {"request_id": "r-1", "index_version": "v1"}
+    assert trace.metadata == {"request_id": "r-1", "mode": "default", "index_version": "v1"}
     assert trace.output["grounded"] is True and trace.output["citations"] == [1]
     assert response.headers["X-Request-ID"] == "r-1"
     assert tracer.flushed == 1  # flushed at shutdown
@@ -216,3 +216,102 @@ def test_failed_query_marks_the_trace(graph: Mock) -> None:
         assert client.post("/query", json={"question": "q?"}).status_code == 502
 
     assert "boom" in tracer.traces[0].error
+
+
+# -----------------------------
+# Retrieval modes, search, documents, UI
+# -----------------------------
+
+
+def moded_service(graph: Mock) -> QueryService:
+    from app.services.query import ModeHandle
+
+    def search_fn(query: SearchQuery) -> RetrievalResult:
+        return graph.invoke({"query": query})["retrieval_result"]
+
+    modes = {
+        "bm25": ModeHandle("BM25 only", search_fn, graph),
+        "hybrid_rerank": ModeHandle("Hybrid + rerank", search_fn, graph),
+    }
+    return QueryService(graph, manifest(), modes=modes, default_mode="hybrid_rerank")
+
+
+def test_modes_lists_default(graph: Mock) -> None:
+    with client_for(lambda: moded_service(graph)) as client:
+        modes = client.get("/modes").json()
+
+    assert [m["name"] for m in modes] == ["bm25", "hybrid_rerank"]
+    assert [m["default"] for m in modes] == [False, True]
+
+
+def test_query_reports_mode_and_stage_timings(graph: Mock) -> None:
+    from app.core.timing import timed
+
+    original = graph.invoke.side_effect
+
+    def invoke(state):
+        with timed("rerank"):
+            pass
+        return original(state)
+
+    graph.invoke.side_effect = invoke
+    with client_for(lambda: moded_service(graph)) as client:
+        body = client.post("/query", json={"question": "First-line drug?", "mode": "bm25"}).json()
+
+    assert body["mode"] == "bm25"
+    assert set(body["stages_ms"]) == {"rerank"}
+
+
+def test_search_is_retrieval_only(graph: Mock) -> None:
+    with client_for(lambda: moded_service(graph)) as client:
+        body = client.post("/search", json={"question": "First-line drug?", "mode": "bm25"}).json()
+
+    assert body["mode"] == "bm25"
+    assert body["results"][0]["chunk"]["page_number"] == 4
+    assert "latency_ms" in body and "stages_ms" in body
+
+
+@pytest.mark.parametrize("path", ["/query", "/search"])
+def test_unknown_mode_is_400(graph: Mock, path: str) -> None:
+    with client_for(lambda: moded_service(graph)) as client:
+        response = client.post(path, json={"question": "q?", "mode": "nope"})
+
+    assert response.status_code == 400
+    assert "bm25" in response.json()["detail"]
+
+
+def test_search_without_modes_is_400(graph: Mock) -> None:
+    with client_for(lambda: QueryService(graph, manifest())) as client:
+        assert client.post("/search", json={"question": "q?"}).status_code == 400
+
+
+def test_ui_and_api_info_are_served(graph: Mock) -> None:
+    with client_for(lambda: QueryService(graph, manifest())) as client:
+        ui = client.get("/")
+        js = client.get("/static/app.js")
+        info = client.get("/api").json()
+
+    assert ui.status_code == 200 and "MedSearch AI" in ui.text
+    assert js.status_code == 200
+    assert info["project"] == "MedSearch AI"
+
+
+def test_eval_summary_404_without_file(graph: Mock, monkeypatch, tmp_path) -> None:
+    from app.config.settings import settings
+
+    monkeypatch.setattr(settings, "eval_summary_path", str(tmp_path / "missing.json"))
+    with client_for(lambda: QueryService(graph, manifest())) as client:
+        assert client.get("/eval/summary").status_code == 404
+
+    (tmp_path / "s.json").write_text('{"variants": []}')
+    monkeypatch.setattr(settings, "eval_summary_path", str(tmp_path / "s.json"))
+    with client_for(lambda: QueryService(graph, manifest())) as client:
+        assert client.get("/eval/summary").json() == {"variants": []}
+
+
+def test_documents_without_index_is_503(graph: Mock) -> None:
+    def broken():
+        raise RuntimeError("no index")
+
+    with client_for(broken) as client:
+        assert client.get("/documents").status_code == 503
