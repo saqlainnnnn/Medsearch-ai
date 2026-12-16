@@ -4,7 +4,7 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.schemas.retrieval import RetrievalResult
+from app.schemas.retrieval import RetrievalResult, RetrievedChunk
 
 
 class Citation(BaseModel):
@@ -80,6 +80,16 @@ class QueryRequest(BaseModel):
         description="Whether supporting citations should be returned.",
     )
 
+    mode: str | None = Field(
+        default=None,
+        max_length=40,
+        description=(
+            "Retrieval mode (see GET /modes): bm25, dense, hybrid, "
+            "hybrid_rerank or hybrid_rerank_parent. Default: the server's "
+            "production mode."
+        ),
+    )
+
 
 class MedicalAnswer(BaseModel):
     """
@@ -106,6 +116,11 @@ class MedicalAnswer(BaseModel):
             "This is a structural check, not a faithfulness judgment."
         ),
     )
+
+    model: str | None = Field(default=None, description="Model that wrote the answer.")
+    prompt_tokens: int = Field(default=0, ge=0)
+    completion_tokens: int = Field(default=0, ge=0)
+    llm_cached: bool = Field(default=False, description="Served from the answer cache (LLM_CACHE_DIR).")
 
 
 class QueryResponse(BaseModel):
@@ -140,3 +155,40 @@ class QueryResponse(BaseModel):
         ge=0.0,
         description="End-to-end response latency in milliseconds.",
     )
+
+    mode: str | None = Field(
+        default=None,
+        description="Retrieval mode that produced this answer.",
+    )
+
+    stages_ms: dict[str, float] = Field(
+        default_factory=dict,
+        description="Time per pipeline stage (embed_query, bm25, dense, rrf, rerank, llm), ms.",
+    )
+
+class SearchRequest(BaseModel):
+    """
+    Retrieval only: no LLM call, so it costs no model quota.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    question: str = Field(..., min_length=1, max_length=2000)
+    mode: str | None = Field(default=None, max_length=40)
+    top_k: int | None = Field(default=None, ge=1, le=20)
+
+
+class SearchResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    question: str
+    mode: str
+    results: list[RetrievedChunk]
+    latency_ms: float = Field(default=0.0, ge=0.0)
+    stages_ms: dict[str, float] = Field(default_factory=dict)
+
+
+class RetrievalMode(BaseModel):
+    name: str
+    description: str
+    default: bool = False

@@ -142,28 +142,95 @@ def build_search_service(
     )
 
 
+def production_mode(config: Settings) -> str:
+    return "hybrid_rerank_parent" if config.parent_child_retrieval else "hybrid_rerank"
+
+
+def build_search_modes(
+    config: Settings,
+    components: RetrievalComponents,
+    reranker: BaseReranker,
+) -> dict[str, tuple[str, SearchService]]:
+    """
+    Every retrieval configuration the eval compares, over the one loaded
+    index: name -> (description, search service). Single-signal modes
+    reuse the hybrid retriever's own dense and sparse indexes.
+    """
+    from app.retrieval.reranker.identity import IdentityReranker
+    from app.retrieval.single import DenseOnlyRetriever, SparseOnlyRetriever
+
+    pipeline = components.pipeline
+    hybrid = pipeline.retriever
+    identity = IdentityReranker()
+    k = config.final_top_k
+
+    modes: dict[str, tuple[str, SearchService]] = {
+        "bm25": (
+            "BM25 only (lexical)",
+            SearchService(pipeline.with_retriever(SparseOnlyRetriever(hybrid.sparse)), identity, candidate_k=k, final_k=k),
+        ),
+        "dense": (
+            f"Dense only ({config.embedding_model} + FAISS)",
+            SearchService(pipeline.with_retriever(DenseOnlyRetriever(hybrid.dense)), identity, candidate_k=k, final_k=k),
+        ),
+        "hybrid": (
+            f"BM25 + dense fused with RRF (k={config.rrf_k})",
+            SearchService(pipeline, identity, candidate_k=k, final_k=k),
+        ),
+        "hybrid_rerank": (
+            f"Hybrid top {config.top_k}, reranked by a cross-encoder",
+            build_search_service(config, components, reranker, parent_child=False),
+        ),
+    }
+    if len(components.parents):
+        modes["hybrid_rerank_parent"] = (
+            "Hybrid + rerank, each hit replaced by its parent section passage",
+            build_search_service(config, components, reranker, parent_child=True),
+        )
+    return modes
+
+
+def build_llm(config: Settings, metrics: Metrics | None = None):
+    """
+    The answering LLM: provider client, optionally behind a disk cache
+    (LLM_CACHE_DIR, handy for demos: a repeated question is instant and
+    costs no quota), observed for metrics and traces.
+    """
+    from app.llm.cache import CachedLLM
+    from app.llm.factory import create_llm
+    from app.observability.llm import ObservedLLM
+
+    llm = create_llm(config)
+    if config.llm_cache_dir:
+        llm = CachedLLM(llm, Path(config.llm_cache_dir), namespace="api")
+    return ObservedLLM(llm, metrics=metrics)
+
+
 def build_query_service(config: Settings, metrics: Metrics | None = None):
     """
     Everything /query needs: the current index (built from the source
-    PDFs if missing or incompatible), reranker, LLM and the LangGraph
-    workflow. Loads models; call once at startup.
+    PDFs if missing or incompatible), reranker, LLM and one LangGraph
+    workflow per retrieval mode. Loads models; call once at startup.
     """
     from app.graph.builder import build_graph
-    from app.llm.factory import create_llm
-    from app.observability.llm import ObservedLLM
     from app.retrieval.reranker.cross_encoder import CrossEncoderReranker
     from app.services.generation import GenerationService
-    from app.services.query import QueryService
+    from app.services.query import ModeHandle, QueryService
 
     components = build_retrieval_components(config)
     manifest, _ = components.indexing.load_or_build(Path(config.raw_data_dir))
-    search = build_search_service(
-        config, components, reranker=CrossEncoderReranker(config.reranker_model)
+    reranker = CrossEncoderReranker(config.reranker_model)
+    generation = GenerationService(llm=build_llm(config, metrics))
+
+    modes = {
+        name: ModeHandle(
+            description=description,
+            search=search.search,
+            graph=build_graph(search_service=search, generation_service=generation),
+        )
+        for name, (description, search) in build_search_modes(config, components, reranker).items()
+    }
+    default = production_mode(config)
+    return QueryService(
+        modes[default].graph, manifest, metrics=metrics, modes=modes, default_mode=default
     )
-    graph = build_graph(
-        search_service=search,
-        generation_service=GenerationService(
-            llm=ObservedLLM(create_llm(config), metrics=metrics)
-        ),
-    )
-    return QueryService(graph, manifest, metrics=metrics)

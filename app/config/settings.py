@@ -142,6 +142,17 @@ class Settings(BaseSettings):
     raw_data_dir: str = Field(default="data/raw")
     processed_data_dir: str = Field(default="data/processed")
     index_dir: str = Field(default="data/indexes")
+    eval_summary_path: str = Field(
+        default="eval/results/provisional/summary.json",
+        description="Evaluation summary shown in the demo UI (GET /eval/summary).",
+    )
+    llm_cache_dir: str | None = Field(
+        default=None,
+        description=(
+            "If set, cache API answers on disk by (model, params, prompt): "
+            "repeated questions are instant and use no quota. For demos."
+        ),
+    )
 
     # ==========================
     # Logging

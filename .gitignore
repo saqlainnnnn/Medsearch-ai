@@ -35,3 +35,4 @@ data/excluded/
 
 # Eval LLM cache (reproducible from code; large)
 eval/.cache/
+data/llm-cache/

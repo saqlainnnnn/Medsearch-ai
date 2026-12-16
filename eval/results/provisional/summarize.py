@@ -111,6 +111,45 @@ def main() -> None:
         flag = "" if lo <= 0 <= hi else " **"
         print(f"| {label} | {va[:2].rstrip('_')} {ca} | {vb[:2].rstrip('_')} {cb} | {mean:+.3f}{flag} | [{lo:+.3f}, {hi:+.3f}] |")
     print("\n** = interval excludes 0.")
+    write_json()
+
+
+def write_json() -> None:
+    """summary.json: the same numbers, structured, for the demo UI."""
+    variants = []
+    for name, label in VARIANTS.items():
+        d = load(name)
+        if d is None:
+            continue
+        configs = {}
+        for r in d["retrieval"]:
+            o = r["metrics"]["overall"]
+            configs[r["name"]] = {
+                "recall@5": o["@5"]["recall_at_k"],
+                "mrr@5": o["@5"]["mrr"],
+                "ndcg@5": o["@5"]["ndcg"],
+                "recall@10": o["@10"]["recall_at_k"],
+                "tokens@5": o.get("context_tokens@5"),
+                "p50_ms": r["latency_ms"]["total"]["p50"],
+                "by_type": {t: m["@5"]["recall_at_k"] for t, m in r["metrics"].items() if t != "overall" and isinstance(m, dict) and "@5" in m},
+            }
+        variants.append({"name": name, "label": label, "chunks": index_chunks(name), "run_id": d["run"]["run_id"], "configs": configs})
+    comparisons = []
+    for label, (va, ca), (vb, cb) in COMPARISONS:
+        a, b = per_example(va, ca), per_example(vb, cb)
+        if a is None or b is None:
+            continue
+        mean, lo, hi, n = paired_bootstrap(a, b)
+        comparisons.append({"change": label, "baseline": f"{va}/{ca}", "candidate": f"{vb}/{cb}", "delta": mean, "ci": [lo, hi], "n": n})
+    first = load("E_section_headers_tok2") or load("P1_phase1_code")
+    out = {
+        "provisional": True,
+        "note": "149 generated candidates, not yet human-reviewed; 124 answerable questions; retrieval only.",
+        "dataset_sha256": first["run"]["dataset"]["sha256"] if first else None,
+        "variants": variants,
+        "comparisons": comparisons,
+    }
+    (HERE / "summary.json").write_text(json.dumps(out, indent=2), encoding="utf-8")
 
 
 if __name__ == "__main__":

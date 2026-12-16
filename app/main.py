@@ -18,10 +18,14 @@ from __future__ import annotations
 
 import logging
 import time
+import warnings
 from collections.abc import Callable
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request, Response
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.api import api_router
 from app.config.settings import settings
@@ -30,9 +34,16 @@ from app.core.timing import add_stage_listener, remove_stage_listener
 from app.observability.context import REQUEST_ID_HEADER, new_request_id, request_context
 from app.observability.metrics import Metrics, default_metrics
 from app.observability.tracing import Tracer, build_tracer, set_tracer
+from app.services.documents import DocumentService
 from app.services.query import QueryService
 
 setup_logging()
+
+# transformers warns on every cross-encoder call about an argument
+# sentence-transformers still passes; it is noise in the server log.
+warnings.filterwarnings("ignore", message=".*encoder_attention_mask.*", category=FutureWarning)
+
+WEB_DIR = Path(__file__).parent / "web"
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +56,12 @@ def _route_template(request: Request) -> str:
     metrics have one series per endpoint and no user input in labels.
     """
     route = request.scope.get("route")
-    return getattr(route, "path", None) or "unmatched"
+    path = getattr(route, "path", None)
+    if path:
+        return path
+    if request.url.path.startswith("/static/"):
+        return "/static"
+    return "unmatched"
 
 
 def create_app(
@@ -77,10 +93,15 @@ def create_app(
         add_stage_listener(metrics.observe_stage)
 
         app.state.query_service = None
+        app.state.document_service = None
         app.state.startup_error = None
+        app.state.tracing_enabled = active_tracer.enabled
+        app.state.eval_summary_path = settings.eval_summary_path
         try:
             app.state.query_service = service_factory()
-            metrics.set_index(app.state.query_service.manifest)
+            manifest = app.state.query_service.manifest
+            metrics.set_index(manifest)
+            app.state.document_service = DocumentService(Path(settings.raw_data_dir), manifest)
         except Exception as exc:  # keep serving /health with the reason
             logger.exception("Startup failed; /query will return 503.")
             app.state.startup_error = f"{type(exc).__name__}: {exc}"
@@ -99,6 +120,14 @@ def create_app(
         lifespan=lifespan,
     )
     app.include_router(api_router)
+
+    if WEB_DIR.is_dir():
+        # The demo UI: static files, no build step.
+        app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")
+
+        @app.get("/", include_in_schema=False)
+        def demo_ui() -> FileResponse:
+            return FileResponse(WEB_DIR / "index.html")
 
     if serve_metrics:
 

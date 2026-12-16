@@ -64,10 +64,13 @@ class RetrievalPipeline:
 
         start_time = time.perf_counter()
 
-        with timed("embed_query"):
-            query_embedding = self._embedder.embed_query(
-                query.query,
-            )
+        if getattr(self._retriever, "uses_query_embedding", True):
+            with timed("embed_query"):
+                query_embedding = self._embedder.embed_query(
+                    query.query,
+                )
+        else:
+            query_embedding = []
 
         retrieved_chunks = self._retriever.search(
             query=query.query,

@@ -18,6 +18,11 @@ class BaseRetriever(ABC):
     dependency injection.
     """
 
+
+    # False for retrievers that ignore the query embedding (BM25 only):
+    # the pipeline then skips embedding the query.
+    uses_query_embedding: bool = True
+
     @property
     @abstractmethod
     def retriever_type(self) -> RetrieverType:

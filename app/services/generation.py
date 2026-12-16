@@ -45,9 +45,9 @@ class GenerationService:
         )
 
         with timed("llm"):
-            raw_answer = self._llm.generate(prompt)
+            response = self._llm.complete(prompt)
 
-        answer = strip_reasoning(raw_answer)
+        answer = strip_reasoning(response.text)
 
         if not answer:
             # Usually a reasoning model that used its whole token budget
@@ -83,4 +83,8 @@ class GenerationService:
             answer=answer,
             citations=citations,
             grounded=bool(citations),
+            model=response.model,
+            prompt_tokens=response.prompt_tokens,
+            completion_tokens=response.completion_tokens,
+            llm_cached=response.cached,
         )
