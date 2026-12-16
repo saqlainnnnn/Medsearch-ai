@@ -1,0 +1,14 @@
+You are writing evaluation questions for a medical document search system. The system should REFUSE questions that its documents do not answer, so we need realistic questions that the documents do NOT cover.
+
+The document collection is described below (title and a few sample excerpts).
+
+DOCUMENT: {title}
+SAMPLE EXCERPTS:
+{excerpts}
+
+Write {n} questions that a real user of this collection might plausibly ask, on the same general medical topic, but that this document almost certainly does NOT answer. Good examples: a specific drug dose, a named clinical trial result, a condition, population or country the document does not discuss, or a statistic from a different year. Avoid questions so far off-topic that they are trivially refusable (e.g. about cooking or sports), and avoid anything the excerpts suggest the document covers.
+
+For each give "question" and "why_unanswerable" (one sentence).
+
+Return only JSON:
+{{"items": [{{"question": "...", "why_unanswerable": "..."}}]}}

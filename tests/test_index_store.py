@@ -46,7 +46,7 @@ def make_pipeline(query_vector=(0.0, 1.0, 0.0)) -> RetrievalPipeline:
     embedder.embed_query.return_value = list(query_vector)
     return RetrievalPipeline(
         embedder=embedder,
-        hybrid_retriever=HybridRetriever(
+        retriever=HybridRetriever(
             dense_retriever=FAISSDenseRetriever(),
             sparse_retriever=BM25Retriever(),
         ),

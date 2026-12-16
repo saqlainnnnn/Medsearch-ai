@@ -5,7 +5,7 @@ import groq as groq_sdk
 import pytest
 
 from app.llm.cerebras import CerebrasLLM
-from app.llm.chat import RetryingChatLLM
+from app.llm.chat import ProviderCompletion, RetryingChatLLM
 from app.llm.exceptions import LLMError
 from app.llm.groq import GroqLLM
 
@@ -35,12 +35,12 @@ class FakeChatLLM(RetryingChatLLM):
         self._outcomes = list(outcomes)
         self.calls = 0
 
-    def _complete(self, prompt: str) -> str | None:
+    def _complete(self, prompt: str) -> ProviderCompletion:
         self.calls += 1
         outcome = self._outcomes.pop(0)
         if isinstance(outcome, BaseException):
             raise outcome
-        return outcome
+        return ProviderCompletion(content=outcome, prompt_tokens=7, completion_tokens=3)
 
     def _is_transient(self, exc: BaseException) -> bool:
         return isinstance(exc, TransientError)
@@ -175,6 +175,9 @@ def test_provider_sends_prompt_as_user_message(monkeypatch) -> None:
     client.chat.completions.create.return_value.choices = [
         Mock(message=Mock(content="answer"))
     ]
+    client.chat.completions.create.return_value.usage = Mock(
+        prompt_tokens=12, completion_tokens=4
+    )
     monkeypatch.setattr("app.llm.groq.Groq", Mock(return_value=client))
 
     llm = GroqLLM(api_key="k", model="some-model", temperature=0.0, max_tokens=50)

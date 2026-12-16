@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from app.config.settings import settings
+from app.core.timing import timed
 from app.retrieval.pipeline import RetrievalPipeline
 from app.retrieval.reranker.base import BaseReranker
 from app.schemas.retrieval import RetrievalResult, SearchQuery
@@ -73,11 +74,12 @@ class SearchService:
             top_k=candidate_k,
         )
 
-        reranked_chunks = self._reranker.rerank(
-            query=query.query,
-            chunks=retrieval_result.retrieved_chunks,
-            top_k=final_k,
-        )
+        with timed("rerank"):
+            reranked_chunks = self._reranker.rerank(
+                query=query.query,
+                chunks=retrieval_result.retrieved_chunks,
+                top_k=final_k,
+            )
 
         return retrieval_result.model_copy(
             update={

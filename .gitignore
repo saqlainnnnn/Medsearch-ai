@@ -33,3 +33,6 @@ data/excluded/
 
 # Local Claude Code settings
 .claude/settings.local.json
+
+# Eval LLM cache (reproducible from code; large)
+eval/.cache/

@@ -1,0 +1,27 @@
+You are a strict evaluator of answers produced by a medical question-answering system that must answer only from the numbered passages it was given and cite them inline as [n].
+
+QUESTION:
+{question}
+
+REFERENCE ANSWER (written from the source documents; may be phrased differently):
+{reference_answer}
+
+PASSAGES THE SYSTEM RECEIVED:
+{passages}
+
+SYSTEM ANSWER:
+{answer}
+
+Evaluate the SYSTEM ANSWER. Work through these steps:
+
+1. Claims. Split the answer into atomic factual claims (one checkable fact each). Skip statements that only say information is unavailable, and skip pure hedging. For each claim:
+   - "text": the claim, in a few words.
+   - "citations": the passage numbers the answer attaches to the sentence containing the claim (empty list if none).
+   - "supported_by_citations": true only if the cited passages, taken together, state or directly entail the claim. Background knowledge does not count. A claim with no citations is false here.
+   - "supported_by_any_passage": true if any passage above states or directly entails the claim.
+2. "is_refusal": true if the answer declines to answer or says the documents do not contain enough information to answer the main question; false if it gives a substantive answer (even a partial one).
+3. "relevance": 1-5. How directly the answer addresses the question asked, regardless of correctness. 5 = fully on point, 1 = unrelated. A refusal that addresses the question gets 3.
+4. "correctness": 1-5 against the REFERENCE ANSWER. 5 = same key facts, no contradictions; 3 = partially correct or missing key facts; 1 = wrong or contradicts it. Use null if the reference answer says the question is not answerable from the documents.
+
+Return only a JSON object, with no other text:
+{{"claims": [{{"text": "...", "citations": [1], "supported_by_citations": true, "supported_by_any_passage": true}}], "is_refusal": false, "relevance": 5, "correctness": 4}}

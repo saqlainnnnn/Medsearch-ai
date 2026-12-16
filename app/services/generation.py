@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 
+from app.core.timing import timed
 from app.llm.base import BaseLLM
 from app.llm.exceptions import LLMError
 from app.prompts.medical_prompt import build_medical_prompt
@@ -43,7 +44,8 @@ class GenerationService:
             contexts=contexts,
         )
 
-        raw_answer = self._llm.generate(prompt)
+        with timed("llm"):
+            raw_answer = self._llm.generate(prompt)
 
         answer = strip_reasoning(raw_answer)
 

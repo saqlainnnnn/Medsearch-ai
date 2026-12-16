@@ -1,0 +1,6 @@
+For each question below you get the passages a search system retrieved for it. Decide whether these passages contain enough information to answer the question substantively (not just related background).
+
+{items}
+
+Return only JSON:
+{{"results": [{{"id": "1", "answerable": false}}]}}
