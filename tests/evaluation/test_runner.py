@@ -277,3 +277,66 @@ def test_agreement_and_kappa() -> None:
 def test_kappa_undefined_when_both_constant() -> None:
     assert agreement([True, True], [True, True]) == (1.0, None)
     assert agreement([], []) == (None, None)
+
+
+# -----------------------------
+# Tracing
+# -----------------------------
+
+
+def test_each_retrieval_example_is_a_tagged_trace_with_scores(recording_tracer) -> None:
+    tracer = recording_tracer
+    examples = [example("a"), example("u", QuestionType.UNANSWERABLE, answerable=False)]
+
+    evaluate_retrieval(
+        examples, RetrievalConfig("hybrid", search_with([RELEVANT, *FILLER])), ks=(1, 5),
+        trace_tags=["eval", "run:r1"],
+    )
+
+    (trace,) = tracer.traces  # unanswerable skipped
+    assert trace.name == "eval.retrieval"
+    assert trace.tags == ["eval", "run:r1", "retrieval", "config:hybrid"]
+    assert trace.metadata["example_id"] == "a"
+    assert trace.scores["recall@5"] == 1.0
+    assert set(trace.scores) == {"recall@5", "precision@5", "mrr@5", "hit_rate@5", "ndcg@5"}
+    assert [c.name for c in trace.children] == ["bm25"]  # stage spans nest
+    assert trace.output["first_relevant_rank"] == 1
+
+
+def test_generation_traces_carry_judge_scores(recording_tracer) -> None:
+    tracer = recording_tracer
+    evaluator = GenerationEvaluator(
+        search=search_with([RELEVANT, FILLER[0]]),
+        sut_llm=ScriptedLLM(lambda p: "Metformin [1].", model="sut"),
+        judge=AnswerJudge(ScriptedLLM(lambda p: judge_output(False), model="judge")),
+        final_k=2,
+        trace_tags=["eval", "run:r1"],
+        config_name="hybrid_rerank",
+    )
+
+    evaluator.evaluate([example("a")])
+
+    (trace,) = tracer.traces
+    assert trace.tags == ["eval", "run:r1", "generation", "config:hybrid_rerank"]
+    assert trace.scores["faithfulness"] == 1.0
+    assert trace.scores["citation_precision"] == 1.0
+    assert trace.scores["is_refusal"] == 0.0
+    assert trace.output["cited"] == [1]
+
+
+def test_quota_error_inside_a_trace_still_propagates(recording_tracer) -> None:
+    tracer = recording_tracer
+
+    def sut(prompt: str) -> str:
+        raise LLMQuotaExceededError("quota", retry_after_seconds=3600)
+
+    evaluator = GenerationEvaluator(
+        search=search_with([RELEVANT]),
+        sut_llm=ScriptedLLM(sut, model="sut"),
+        judge=AnswerJudge(ScriptedLLM(lambda p: judge_output(False), model="judge")),
+        final_k=1,
+    )
+
+    with pytest.raises(LLMQuotaExceededError):
+        evaluator.evaluate([example("a")])
+    assert tracer.traces[0].error.startswith("LLMQuotaExceededError")

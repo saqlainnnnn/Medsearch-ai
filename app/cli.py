@@ -30,7 +30,7 @@ def cmd_ingest(args: argparse.Namespace, config: Settings) -> int:
     from app.bootstrap import build_retrieval_components
     from app.core.logging import setup_logging
 
-    setup_logging()
+    setup_logging(default_format="text")
     components = build_retrieval_components(config)
     result = components.indexing.update(args.source_dir, full=args.full)
     changes = result.changes

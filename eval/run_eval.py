@@ -52,6 +52,8 @@ from app.evaluation.runner import (
 )
 from app.evaluation.text import MATCH_THRESHOLD, NGRAM
 from app.llm.exceptions import LLMQuotaExceededError
+from app.observability.llm import ObservedLLM
+from app.observability.tracing import build_tracer, set_tracer
 
 logger = logging.getLogger("eval.run_eval")
 
@@ -168,7 +170,7 @@ def main() -> int:
     if not args.dataset.is_file():
         parser.error(f"dataset not found: {args.dataset}")
 
-    setup_logging()
+    setup_logging(default_format="text")
     for noisy in ("httpx", "sentence_transformers"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
@@ -182,12 +184,19 @@ def main() -> int:
 
     configs = build_configs(config_names, max(ks))
 
+    # Every example becomes a trace tagged eval + run:<id> when Langfuse
+    # keys are set (a no-op otherwise), so a run can be browsed and
+    # compared in the tracer UI next to production traffic.
+    tracer = build_tracer(settings)
+    set_tracer(tracer)
+    trace_tags = ["eval", f"run:{run_id}"]
+
     from app.evaluation.runner import evaluate_retrieval
 
     retrieval_results = []
     for name, config in configs.items():
         logger.info("Retrieval: %s (%s)", name, config.description)
-        retrieval_results.append(evaluate_retrieval(examples, config, ks))
+        retrieval_results.append(evaluate_retrieval(examples, config, ks, trace_tags=trace_tags))
 
     sut = sut_role(settings)
     judge = judge_role(args.judge_model)
@@ -219,6 +228,7 @@ def main() -> int:
                 "match_threshold": MATCH_THRESHOLD,
             },
             "models": {"sut": sut.describe(), "judge": judge.describe()},
+            "tracing": {"enabled": tracer.enabled, "tags": trace_tags},
             "judge_prompt": {"name": prompt.name, "sha256": prompt.sha256},
         },
         "retrieval": retrieval_results,
@@ -234,9 +244,11 @@ def main() -> int:
 
         evaluator = GenerationEvaluator(
             search=configs[PRODUCTION_CONFIG].search,
-            sut_llm=build_llm(settings, sut, args.cache_dir),
-            judge=AnswerJudge(build_llm(settings, judge, args.cache_dir), prompt),
+            sut_llm=ObservedLLM(build_llm(settings, sut, args.cache_dir), name="sut"),
+            judge=AnswerJudge(ObservedLLM(build_llm(settings, judge, args.cache_dir), name="judge"), prompt),
             final_k=settings.parent_top_k if settings.parent_child_retrieval else settings.final_top_k,
+            trace_tags=trace_tags,
+            config_name=PRODUCTION_CONFIG,
         )
         logger.info("Generation: %d questions with %s, judged by %s", len(examples), sut.model, judge.model)
         try:
@@ -246,9 +258,11 @@ def main() -> int:
             )
         except LLMQuotaExceededError as exc:
             logger.error("%s. Finished calls are cached; rerun the same command later to resume.", exc)
+            tracer.flush()
             return 3
         results["generation"] = {"config": PRODUCTION_CONFIG, **generation}
 
+    tracer.flush()
     results["run"]["finished_at"] = datetime.now(UTC).isoformat()
     results["summary"] = flatten_summary(results)
 

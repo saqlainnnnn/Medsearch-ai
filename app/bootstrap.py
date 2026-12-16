@@ -21,6 +21,7 @@ from app.ingestion.cleaner import MedicalTextCleaner
 from app.ingestion.layout import StructuredPDFLoader
 from app.ingestion.loader import BaseDocumentLoader, PDFDocumentLoader
 from app.ingestion.parser import MedicalDocumentParser
+from app.observability.metrics import Metrics
 from app.retrieval.dense.faiss import FAISSDenseRetriever
 from app.retrieval.hybrid.hybrid import HybridRetriever
 from app.retrieval.hybrid.rrf import ReciprocalRankFusion
@@ -141,7 +142,7 @@ def build_search_service(
     )
 
 
-def build_query_service(config: Settings):
+def build_query_service(config: Settings, metrics: Metrics | None = None):
     """
     Everything /query needs: the current index (built from the source
     PDFs if missing or incompatible), reranker, LLM and the LangGraph
@@ -149,6 +150,7 @@ def build_query_service(config: Settings):
     """
     from app.graph.builder import build_graph
     from app.llm.factory import create_llm
+    from app.observability.llm import ObservedLLM
     from app.retrieval.reranker.cross_encoder import CrossEncoderReranker
     from app.services.generation import GenerationService
     from app.services.query import QueryService
@@ -160,6 +162,8 @@ def build_query_service(config: Settings):
     )
     graph = build_graph(
         search_service=search,
-        generation_service=GenerationService(llm=create_llm(config)),
+        generation_service=GenerationService(
+            llm=ObservedLLM(create_llm(config), metrics=metrics)
+        ),
     )
-    return QueryService(graph, manifest)
+    return QueryService(graph, manifest, metrics=metrics)

@@ -98,7 +98,7 @@ def main() -> int:
     parser.add_argument("--skip-llm-filters", action="store_true", help="Skip the triviality and unanswerable checks.")
     args = parser.parse_args()
 
-    setup_logging()
+    setup_logging(default_format="text")
     for noisy in ("httpx", "sentence_transformers"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
