@@ -54,6 +54,7 @@ from app.evaluation.text import MATCH_THRESHOLD, NGRAM
 from app.llm.exceptions import LLMQuotaExceededError
 from app.observability.llm import ObservedLLM
 from app.observability.tracing import build_tracer, set_tracer
+from app.retrieval.sparse.tokenizer import TOKENIZER_VERSION
 
 logger = logging.getLogger("eval.run_eval")
 
@@ -221,6 +222,7 @@ def main() -> int:
                 "chunk_size_tokens": settings.chunk_size_tokens,
                 "chunk_overlap_tokens": settings.chunk_overlap_tokens,
                 "rrf_k": settings.rrf_k,
+                "bm25_tokenizer": TOKENIZER_VERSION,
                 "candidate_k": settings.top_k,
                 "final_k": settings.final_top_k,
                 "ks": ks,
