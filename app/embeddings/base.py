@@ -48,9 +48,11 @@ class BaseEmbedder(ABC):
     def embed(
         self,
         chunks: Sequence[Chunk],
+        batch_size: int = 64,
     ) -> list[EmbeddedChunk]:
         """
-        Generate embeddings for document chunks.
+        Generate embeddings for document chunks, encoding `batch_size`
+        texts per forward pass. Embeds `chunk.index_text`.
         """
         raise NotImplementedError
 

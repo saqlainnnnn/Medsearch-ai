@@ -101,7 +101,7 @@ def sample_chunk(sample_document: Document) -> Chunk:
 
 @pytest.fixture
 def sample_pdf_path() -> Path:
-    return Path("assets/sample_pdfs/diabetes.pdf")
+    return Path("data/raw/Guiding-Principles.pdf")
 
 
 @pytest.fixture
@@ -130,3 +130,14 @@ def dirty_pages() -> list[ParsedPage]:
             text="   Another\t\tpage.\n\n\n\nText   here.   ",
         ),
     ]
+
+@pytest.fixture
+def recording_tracer():
+    """Install an in-memory tracer as the process tracer for one test."""
+    from app.observability.tracing import set_tracer
+    from tests.observability.fakes import RecordingTracer
+
+    tracer = RecordingTracer()
+    previous = set_tracer(tracer)
+    yield tracer
+    set_tracer(previous)

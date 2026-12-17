@@ -4,10 +4,11 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 
+from app.core.timing import timed
 from app.embeddings.base import BaseEmbedder
-from app.retrieval.hybrid.hybrid import HybridRetriever
+from app.retrieval.base import BaseRetriever
 from app.schemas.document import Chunk, EmbeddedChunk
-from app.schemas.retrieval import RetrievalResult, RetrieverType, SearchQuery
+from app.schemas.retrieval import RetrievalResult, SearchQuery
 
 
 class RetrievalPipeline:
@@ -17,17 +18,28 @@ class RetrievalPipeline:
     Responsibilities
     ----------------
     1. Embed the user query.
-    2. Perform hybrid retrieval.
+    2. Run first-stage retrieval (hybrid in production; any
+       BaseRetriever can be injected, e.g. for ablations).
     3. Package the results into a RetrievalResult.
     """
 
     def __init__(
         self,
         embedder: BaseEmbedder,
-        hybrid_retriever: HybridRetriever,
+        retriever: BaseRetriever,
     ) -> None:
         self._embedder = embedder
-        self._hybrid_retriever = hybrid_retriever
+        self._retriever = retriever
+
+    @property
+    def retriever(self) -> BaseRetriever:
+        return self._retriever
+
+    def with_retriever(self, retriever: BaseRetriever) -> RetrievalPipeline:
+        """
+        A pipeline with the same embedder and a different retriever.
+        """
+        return RetrievalPipeline(embedder=self._embedder, retriever=retriever)
 
     def retrieve(
         self,
@@ -52,11 +64,15 @@ class RetrievalPipeline:
 
         start_time = time.perf_counter()
 
-        query_embedding = self._embedder.embed_query(
-            query.query,
-        )
+        if getattr(self._retriever, "uses_query_embedding", True):
+            with timed("embed_query"):
+                query_embedding = self._embedder.embed_query(
+                    query.query,
+                )
+        else:
+            query_embedding = []
 
-        retrieved_chunks = self._hybrid_retriever.search(
+        retrieved_chunks = self._retriever.search(
             query=query.query,
             query_embedding=query_embedding,
             top_k=top_k,
@@ -69,7 +85,7 @@ class RetrievalPipeline:
         return RetrievalResult(
             query=query,
             retrieved_chunks=retrieved_chunks,
-            retriever=RetrieverType.HYBRID,
+            retriever=self._retriever.retriever_type,
             latency_ms=latency_ms,
         )
 
@@ -81,7 +97,7 @@ class RetrievalPipeline:
         Build all retrieval indexes.
         """
 
-        self._hybrid_retriever.build(
+        self._retriever.build(
             embedded_chunks,
         )
 
@@ -92,7 +108,7 @@ class RetrievalPipeline:
         """
         Save all retrieval indexes.
         """
-        self._hybrid_retriever.save(directory)
+        self._retriever.save(directory)
 
     def load(
         self,
@@ -102,4 +118,4 @@ class RetrievalPipeline:
         """
         Load all retrieval indexes.
         """
-        self._hybrid_retriever.load(directory, chunks)
+        self._retriever.load(directory, chunks)

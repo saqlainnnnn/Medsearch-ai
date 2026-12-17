@@ -1,0 +1,7 @@
+Answer each medical question below from your own knowledge, without any documents. Be specific and brief (1-2 sentences). If you do not know, say "I don't know".
+
+QUESTIONS:
+{questions}
+
+Return only JSON:
+{{"answers": [{{"id": "1", "answer": "..."}}]}}

@@ -1,18 +1,22 @@
 from __future__ import annotations
 
-import groq as groq_sdk
+from typing import Any
+
+import groq as provider_sdk
 from groq import Groq
 
-from app.llm.chat import RetryingChatLLM
+from app.llm.chat import OpenAIStyleChatLLM
 from app.llm.exceptions import LLMError
+from app.llm.rate_limit import SlidingWindowRateLimiter
 
 
-class GroqLLM(RetryingChatLLM):
+class GroqLLM(OpenAIStyleChatLLM):
     """
     Groq Cloud language model client.
     """
 
     provider_name = "groq"
+    _sdk = provider_sdk
 
     def __init__(
         self,
@@ -22,12 +26,16 @@ class GroqLLM(RetryingChatLLM):
         max_tokens: int = 1024,
         timeout_seconds: float = 30.0,
         max_retries: int = 3,
+        rate_limiter: SlidingWindowRateLimiter | None = None,
+        extra_params: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(
             model=model,
             temperature=temperature,
             max_tokens=max_tokens,
             max_retries=max_retries,
+            rate_limiter=rate_limiter,
+            extra_params=extra_params,
         )
 
         try:
@@ -41,19 +49,3 @@ class GroqLLM(RetryingChatLLM):
             raise LLMError(
                 "Failed to initialize Groq client."
             ) from exc
-
-    def _complete(self, prompt: str) -> str | None:
-        response = self._client.chat.completions.create(
-            model=self._model,
-            messages=[{"role": "user", "content": prompt}],
-            temperature=self._temperature,
-            max_completion_tokens=self._max_tokens,
-        )
-        return response.choices[0].message.content
-
-    def _is_transient(self, exc: BaseException) -> bool:
-        if isinstance(exc, groq_sdk.APIConnectionError):  # includes timeouts
-            return True
-        if isinstance(exc, groq_sdk.APIStatusError):
-            return self._status_is_transient(exc.status_code)
-        return False

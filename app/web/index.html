@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MedSearch AI</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%230f766e'/><path d='M13 7h6v6h6v6h-6v6h-6v-6H7v-6h6z' fill='white'/></svg>">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo" aria-hidden="true">
+        <svg viewBox="0 0 32 32"><rect width="32" height="32" rx="7"/><path d="M13 7h6v6h6v6h-6v6h-6v-6H7v-6h6z"/></svg>
+      </span>
+      <div>
+        <h1>MedSearch AI</h1>
+        <p class="tagline">Cited answers from medical guidelines · hybrid retrieval · measured</p>
+      </div>
+    </div>
+    <div id="status" class="status" title="Service status">
+      <span class="dot"></span><span class="status-text">Connecting…</span>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button role="tab" class="tab active" data-tab="ask">Ask</button>
+    <button role="tab" class="tab" data-tab="compare">Compare retrievers</button>
+    <button role="tab" class="tab" data-tab="documents">Documents</button>
+    <button role="tab" class="tab" data-tab="evaluation">Evaluation</button>
+    <button role="tab" class="tab" data-tab="system">System</button>
+  </nav>
+
+  <main>
+    <!-- ASK -->
+    <section id="tab-ask" class="panel active">
+      <form id="ask-form" class="query-box">
+        <textarea id="question" rows="2" maxlength="2000" placeholder="Ask about diabetes care, the 2016 National Diabetes Survey, or obesity in India…" required></textarea>
+        <div class="query-controls">
+          <label>Retrieval
+            <select id="mode"></select>
+          </label>
+          <label>Contexts
+            <select id="topk">
+              <option value="">default</option>
+              <option>3</option><option>5</option><option>8</option>
+            </select>
+          </label>
+          <button type="submit" id="ask-btn" class="primary">Ask <kbd>⏎</kbd></button>
+        </div>
+      </form>
+
+      <div id="examples" class="examples"></div>
+
+      <div id="ask-result" class="result hidden">
+        <div class="answer-card">
+          <div class="answer-head">
+            <span id="grounded" class="badge"></span>
+            <span id="answer-meta" class="muted"></span>
+          </div>
+          <div id="answer" class="answer"></div>
+          <div class="pipeline">
+            <div class="pipeline-title">Where the time went</div>
+            <div id="stage-bar" class="stage-bar"></div>
+            <div id="stage-legend" class="stage-legend"></div>
+          </div>
+        </div>
+        <div class="sources">
+          <h3>Retrieved passages <span class="muted">(what the model saw, in order)</span></h3>
+          <ol id="sources" class="source-list"></ol>
+        </div>
+      </div>
+      <div id="ask-error" class="error hidden"></div>
+    </section>
+
+    <!-- COMPARE -->
+    <section id="tab-compare" class="panel">
+      <p class="intro">Run one question through every retrieval configuration side by side. Retrieval only: <strong>no LLM call, no quota</strong>. Hover a passage to see where the same chunk ranks in the other columns.</p>
+      <form id="compare-form" class="query-box">
+        <textarea id="compare-question" rows="2" maxlength="2000" placeholder="e.g. What is the A1C target for healthy older adults?" required></textarea>
+        <div class="query-controls">
+          <button type="submit" class="primary">Compare <kbd>⏎</kbd></button>
+        </div>
+      </form>
+      <div id="compare-examples" class="examples"></div>
+      <div id="compare-grid" class="compare-grid"></div>
+    </section>
+
+    <!-- DOCUMENTS -->
+    <section id="tab-documents" class="panel">
+      <p class="intro">The live index. Open a document to browse its pages exactly as the source PDF renders them.</p>
+      <div id="index-info" class="index-info"></div>
+      <div id="doc-list" class="doc-list"></div>
+    </section>
+
+    <!-- EVALUATION -->
+    <section id="tab-evaluation" class="panel">
+      <div id="eval-content"><p class="muted">Loading…</p></div>
+    </section>
+
+    <!-- SYSTEM -->
+    <section id="tab-system" class="panel">
+      <div id="system-content"></div>
+    </section>
+  </main>
+
+  <!-- Source viewer -->
+  <dialog id="viewer">
+    <div class="viewer-head">
+      <div>
+        <div id="viewer-title" class="viewer-title"></div>
+        <div id="viewer-sub" class="muted"></div>
+      </div>
+      <div class="viewer-nav">
+        <button id="viewer-prev" title="Previous page">‹</button>
+        <span id="viewer-page"></span>
+        <button id="viewer-next" title="Next page">›</button>
+        <button id="viewer-close" class="close" title="Close">✕</button>
+      </div>
+    </div>
+    <div class="viewer-body">
+      <div class="viewer-text">
+        <div class="viewer-label">Passage</div>
+        <div id="viewer-passage"></div>
+      </div>
+      <div class="viewer-page">
+        <img id="viewer-img" alt="Source page">
+        <div id="viewer-loading" class="muted">Rendering page…</div>
+      </div>
+    </div>
+  </dialog>
+
+  <footer>
+    Answers restate the indexed documents with citations; they are not medical advice.
+    · <a href="/docs" target="_blank">API docs</a> · <a href="/metrics" target="_blank">/metrics</a>
+  </footer>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

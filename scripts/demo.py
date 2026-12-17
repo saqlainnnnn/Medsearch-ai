@@ -17,7 +17,7 @@ import logging
 import time
 from pathlib import Path
 
-from app.bootstrap import build_retrieval_components
+from app.bootstrap import build_retrieval_components, build_search_service
 from app.config.settings import settings
 from app.core.logging import setup_logging
 from app.graph.builder import build_graph
@@ -26,7 +26,6 @@ from app.retrieval.reranker.cross_encoder import CrossEncoderReranker
 from app.schemas.api import Citation, MedicalAnswer
 from app.schemas.retrieval import SearchQuery
 from app.services.generation import GenerationService
-from app.services.search import SearchService
 
 RULE = "=" * 80
 
@@ -60,7 +59,7 @@ def main() -> None:
     parser.add_argument("-q", "--question", help="Ask one question and exit.")
     args = parser.parse_args()
 
-    setup_logging()
+    setup_logging(default_format="text")
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
     print(f"{RULE}\nMedSearch AI Demo\n{RULE}")
@@ -84,8 +83,9 @@ def main() -> None:
         print(f"  - {doc.title}: {doc.page_count} pages, {doc.chunk_count} chunks")
 
     print("\nLoading reranker...")
-    search = SearchService(
-        retrieval_pipeline=components.pipeline,
+    search = build_search_service(
+        settings,
+        components,
         reranker=CrossEncoderReranker(settings.reranker_model),
     )
 

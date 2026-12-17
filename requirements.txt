@@ -22,7 +22,16 @@ transformers==4.54.1
 torch>=2.7.0
 faiss-cpu==1.11.0.post1
 rank-bm25==0.2.2
+# Porter2 stemming for the BM25 tokenizer (pure Python, no dependencies).
+snowballstemmer==3.0.1
 numpy==2.3.1
 
 # PDF parsing
 PyMuPDF==1.26.3
+
+# Observability
+# prometheus-client: /metrics exposition (counters, histograms); tiny, no deps.
+prometheus-client==0.27.0
+# langfuse: LLM tracing (spans, generations with token usage, eval scores).
+# Imported only when LANGFUSE_* keys are set; pulls in opentelemetry-sdk.
+langfuse==5.3.0

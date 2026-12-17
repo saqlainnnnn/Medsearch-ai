@@ -1,5 +1,7 @@
 from unittest.mock import Mock
 
+from app.llm.base import LLMResponse
+
 import pytest
 
 from app.llm.exceptions import LLMError
@@ -47,7 +49,7 @@ def create_retrieval_result(n_contexts: int = 1) -> RetrievalResult:
 
 def service_answering(text: str) -> tuple[GenerationService, Mock]:
     llm = Mock()
-    llm.generate.return_value = text
+    llm.complete.return_value = LLMResponse(text=text, model="test-model", prompt_tokens=100, completion_tokens=10)
     return GenerationService(llm), llm
 
 
@@ -68,7 +70,7 @@ def test_llm_called_once() -> None:
 
     service.generate(create_retrieval_result())
 
-    llm.generate.assert_called_once()
+    llm.complete.assert_called_once()
 
 
 def test_prompt_numbers_contexts_with_source_and_page() -> None:
@@ -76,7 +78,7 @@ def test_prompt_numbers_contexts_with_source_and_page() -> None:
 
     service.generate(create_retrieval_result(n_contexts=2))
 
-    prompt = llm.generate.call_args.args[0]
+    prompt = llm.complete.call_args.args[0]
     assert "[1] Source: Guiding-Principles, p. 1" in prompt
     assert "[2] Source: Guiding-Principles, p. 2" in prompt
 
@@ -177,3 +179,11 @@ def test_empty_retrieval_result() -> None:
 
     assert result.answer == "No evidence."
     assert result.citations == []
+
+
+def test_answer_carries_model_usage_and_cache_flag() -> None:
+    service, _ = service_answering("Generated answer [1].")
+
+    answer = service.generate(create_retrieval_result())
+
+    assert (answer.model, answer.prompt_tokens, answer.completion_tokens, answer.llm_cached) == ("test-model", 100, 10, False)

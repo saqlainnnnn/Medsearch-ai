@@ -1,5 +1,5 @@
 # Virtual environment
-.venv/
+.venv
 
 # Environment variables
 .env
@@ -20,10 +20,9 @@ mlruns/
 
 # macOS
 .DS_Store
-# Built indexes (derived artifacts; rebuild with scripts/demo.py --rebuild)
+# Built indexes (derived artifacts; rebuild with python -m app.cli ingest --full)
 data/indexes/
-data/indexes.tmp/
-data/indexes.old/
+data/indexes-*/
 
 # Documents kept out of the corpus
 data/excluded/
@@ -33,3 +32,7 @@ data/excluded/
 
 # Local Claude Code settings
 .claude/settings.local.json
+
+# Eval LLM cache (reproducible from code; large)
+eval/.cache/
+data/llm-cache/

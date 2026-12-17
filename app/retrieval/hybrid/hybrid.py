@@ -3,17 +3,19 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 
+from app.core.timing import timed
+from app.retrieval.base import BaseRetriever
 from app.retrieval.dense.base import BaseDenseRetriever
 from app.retrieval.hybrid.rrf import ReciprocalRankFusion
 from app.retrieval.sparse.base import BaseSparseRetriever
 from app.schemas.document import Chunk, EmbeddedChunk
-from app.schemas.retrieval import RetrievedChunk
+from app.schemas.retrieval import RetrievedChunk, RetrieverType
 
 DENSE_SUBDIR = "dense"
 SPARSE_SUBDIR = "sparse"
 
 
-class HybridRetriever:
+class HybridRetriever(BaseRetriever):
     """
     Hybrid retriever that combines dense and sparse retrieval
     using Reciprocal Rank Fusion (RRF).
@@ -42,6 +44,18 @@ class HybridRetriever:
         self._dense = dense_retriever
         self._sparse = sparse_retriever
         self._rrf = rrf or ReciprocalRankFusion()
+
+    @property
+    def retriever_type(self) -> RetrieverType:
+        return RetrieverType.HYBRID
+
+    @property
+    def dense(self) -> BaseDenseRetriever:
+        return self._dense
+
+    @property
+    def sparse(self) -> BaseSparseRetriever:
+        return self._sparse
 
     def build(
         self,
@@ -111,20 +125,23 @@ class HybridRetriever:
             Fused retrieval results.
         """
 
-        dense_results = self._dense.search(
-            query_embedding=query_embedding,
-            top_k=top_k,
-        )
+        with timed("dense"):
+            dense_results = self._dense.search(
+                query_embedding=query_embedding,
+                top_k=top_k,
+            )
 
-        sparse_results = self._sparse.search(
-            query=query,
-            top_k=top_k,
-        )
+        with timed("bm25"):
+            sparse_results = self._sparse.search(
+                query=query,
+                top_k=top_k,
+            )
 
-        return self._rrf.fuse(
-            rankings=[
-                dense_results,
-                sparse_results,
-            ],
-            top_k=top_k,
-        )
+        with timed("rrf"):
+            return self._rrf.fuse(
+                rankings=[
+                    dense_results,
+                    sparse_results,
+                ],
+                top_k=top_k,
+            )

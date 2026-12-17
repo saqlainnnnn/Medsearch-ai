@@ -1,21 +1,23 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+import logging
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from rank_bm25 import BM25Okapi
 
 from app.retrieval.sparse.base import BaseSparseRetriever
 from app.retrieval.sparse.exceptions import SparseRetrievalError
+from app.retrieval.sparse.tokenizer import TOKENIZER_VERSION, tokenize
 from app.schemas.document import Chunk
 from app.schemas.retrieval import RetrievedChunk, RetrieverType
 
+logger = logging.getLogger(__name__)
+
 CONFIG_FILENAME = "bm25.json"
 
-# Bump when _tokenize changes: an index built with another tokenizer
-# would score queries against differently tokenized documents.
-TOKENIZER_VERSION = "lower-whitespace-v1"
+Tokenizer = Callable[[str], list[str]]
 
 
 class BM25Retriever(BaseSparseRetriever):
@@ -27,6 +29,10 @@ class BM25Retriever(BaseSparseRetriever):
     rebuild is deterministic and takes well under a second at this
     corpus size, and it avoids pickling a third-party object (pickle
     files run code on load and break across library versions).
+
+    Because nothing tokenizer-dependent is stored, an index built with
+    an older tokenizer still loads: its statistics are rebuilt with the
+    current one, without re-embedding anything.
     """
 
     def __init__(
@@ -34,32 +40,24 @@ class BM25Retriever(BaseSparseRetriever):
         k1: float = 1.5,
         b: float = 0.75,
         epsilon: float = 0.25,
+        tokenizer: Tokenizer = tokenize,
+        tokenizer_version: str = TOKENIZER_VERSION,
     ) -> None:
         """
-        Initialize the BM25 retriever. Defaults match rank_bm25.
+        Initialize the BM25 retriever. Defaults match rank_bm25; the
+        tokenizer is app.retrieval.sparse.tokenizer.tokenize.
         """
+        self._tokenize = tokenizer
+        self._tokenizer_version = tokenizer_version
         self._k1 = k1
         self._b = b
         self._epsilon = epsilon
         self._bm25: BM25Okapi | None = None
         self._chunks: list[Chunk] = []
 
-    @staticmethod
-    def _tokenize(text: str) -> list[str]:
-        """
-        Tokenize text for BM25.
-
-        Parameters
-        ----------
-        text : str
-            Input text.
-
-        Returns
-        -------
-        list[str]
-            Lowercased whitespace-separated tokens.
-        """
-        return text.lower().split()
+    @property
+    def tokenizer_version(self) -> str:
+        return self._tokenizer_version
 
     def build(
         self,
@@ -85,7 +83,7 @@ class BM25Retriever(BaseSparseRetriever):
 
         try:
             corpus = [
-                self._tokenize(chunk.content)
+                self._tokenize(chunk.index_text)
                 for chunk in chunks
             ]
 
@@ -171,7 +169,7 @@ class BM25Retriever(BaseSparseRetriever):
             "k1": self._k1,
             "b": self._b,
             "epsilon": self._epsilon,
-            "tokenizer": TOKENIZER_VERSION,
+            "tokenizer": self._tokenizer_version,
         }
 
     def save(
@@ -205,10 +203,12 @@ class BM25Retriever(BaseSparseRetriever):
         except Exception as exc:
             raise SparseRetrievalError("Failed to read BM25 config.") from exc
 
-        if config.get("tokenizer") != TOKENIZER_VERSION:
-            raise SparseRetrievalError(
-                f"BM25 index was built with tokenizer {config.get('tokenizer')!r}, "
-                f"this code uses {TOKENIZER_VERSION!r}. Rebuild the index."
+        if config.get("tokenizer") != self._tokenizer_version:
+            logger.info(
+                "BM25 index was saved with tokenizer %r; rebuilding its term "
+                "statistics with %r (no re-embedding needed).",
+                config.get("tokenizer"),
+                self._tokenizer_version,
             )
 
         self._k1 = float(config["k1"])

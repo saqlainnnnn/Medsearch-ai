@@ -48,3 +48,13 @@ class BaseChunker(ABC):
         Split a document into searchable chunks.
         """
         raise NotImplementedError
+
+    def chunk_with_parents(
+        self,
+        document: Document,
+    ) -> tuple[list[Chunk], list[Chunk]]:
+        """
+        (chunks to index, parent passages). Chunkers that make no parents
+        return an empty parent list.
+        """
+        return self.chunk(document), []

@@ -1,0 +1,58 @@
+# API + Prometheus + Grafana. See docs/observability.md.
+#
+#   docker compose up --build            # everything; demo UI on http://localhost:8000
+#   docker compose up prometheus grafana # API running on the host instead
+#
+# Langfuse is not included: use Langfuse Cloud's free tier or its own
+# self-hosting compose (it needs Postgres, ClickHouse, Redis and S3).
+
+services:
+  api:
+    build: .
+    env_file: .env
+    environment:
+      LOG_FORMAT: json
+      LLM_CACHE_DIR: data/llm-cache
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/app/data
+      - ./eval/results:/app/eval/results:ro   # for the demo's Evaluation tab
+      - hf-cache:/cache/huggingface
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 15s
+      timeout: 5s
+      start_period: 120s
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  grafana:
+    image: grafana/grafana:12.1.0
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+
+volumes:
+  hf-cache:
+  prometheus-data:
+  grafana-data:

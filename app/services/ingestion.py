@@ -10,8 +10,7 @@ from app.embeddings.base import BaseEmbedder
 from app.ingestion.cleaner import BaseTextCleaner
 from app.ingestion.loader import BaseDocumentLoader
 from app.ingestion.parser import BaseDocumentParser
-from app.schemas.document import IngestedDocument
-from app.schemas.index import IndexedDocument, IndexManifest
+from app.schemas.document import Chunk, Document, EmbeddedChunk, IngestedDocument
 
 logger = logging.getLogger(__name__)
 
@@ -31,8 +30,7 @@ class IngestionService:
     """
     High-level ingestion service.
 
-    Coordinates loading, cleaning, parsing,
-    chunking, and embedding.
+    Coordinates loading, cleaning, parsing, chunking, and embedding.
     """
 
     def __init__(
@@ -42,12 +40,79 @@ class IngestionService:
         parser: BaseDocumentParser,
         chunker: BaseChunker,
         embedder: BaseEmbedder,
+        embedding_batch_size: int = 64,
     ) -> None:
         self._loader = loader
         self._cleaner = cleaner
         self._parser = parser
         self._chunker = chunker
         self._embedder = embedder
+        self._batch_size = embedding_batch_size
+
+    @property
+    def chunker(self) -> BaseChunker:
+        return self._chunker
+
+    @property
+    def embedder(self) -> BaseEmbedder:
+        return self._embedder
+
+    def parse(self, document_path: Path) -> tuple[Document, int]:
+        """
+        Load, clean and parse one file. Returns (document, page count).
+        """
+        pages = self._loader.load(document_path)
+        document = self._parser.parse(self._cleaner.clean(pages), document_path)
+        return document, len(pages)
+
+    def chunk(self, document: Document) -> tuple[list[Chunk], list[Chunk]]:
+        """
+        (chunks to index, parent passages). Parents are empty for
+        chunkers that don't make them.
+        """
+        return self._chunker.chunk_with_parents(document)
+
+    def ingest_many(
+        self,
+        document_paths: Sequence[str | Path],
+        sha256s: Sequence[str] | None = None,
+    ) -> list[IngestedDocument]:
+        """
+        Ingest several files, embedding all their chunks together in
+        batches of `embedding_batch_size` (one model pass over the whole
+        set instead of one per document).
+        """
+        paths = [Path(p) for p in document_paths]
+        hashes = list(sha256s) if sha256s is not None else [sha256_file(p) for p in paths]
+
+        parsed: list[tuple[Path, str, Document, int, list[Chunk], list[Chunk]]] = []
+        for path, digest in zip(paths, hashes, strict=True):
+            document, page_count = self.parse(path)
+            chunks, parents = self.chunk(document)
+            parsed.append((path, digest, document, page_count, chunks, parents))
+
+        all_chunks = [chunk for item in parsed for chunk in item[4]]
+        embedded = self._embedder.embed(all_chunks, batch_size=self._batch_size) if all_chunks else []
+
+        results: list[IngestedDocument] = []
+        cursor = 0
+        for path, digest, document, page_count, chunks, parents in parsed:
+            doc_embedded: list[EmbeddedChunk] = embedded[cursor : cursor + len(chunks)]
+            cursor += len(chunks)
+            logger.info(
+                "Ingested %s: %d pages, %d chunks, %d parents",
+                path.name, page_count, len(chunks), len(parents),
+            )
+            results.append(
+                IngestedDocument(
+                    document=document,
+                    sha256=digest,
+                    page_count=page_count,
+                    embedded_chunks=doc_embedded,
+                    parents=parents,
+                )
+            )
+        return results
 
     def ingest(
         self,
@@ -56,57 +121,4 @@ class IngestionService:
         """
         Execute the complete ingestion pipeline for one file.
         """
-
-        document_path = Path(document_path)
-
-        pages = self._loader.load(document_path)
-
-        cleaned_pages = self._cleaner.clean(pages)
-
-        document = self._parser.parse(
-            cleaned_pages,
-            document_path,
-        )
-
-        chunks = self._chunker.chunk(document)
-
-        embedded_chunks = self._embedder.embed(chunks)
-
-        logger.info(
-            "Ingested %s: %d pages, %d chunks",
-            document_path.name,
-            len(pages),
-            len(embedded_chunks),
-        )
-
-        return IngestedDocument(
-            document=document,
-            sha256=sha256_file(document_path),
-            page_count=len(pages),
-            embedded_chunks=embedded_chunks,
-        )
-
-    def build_manifest(
-        self,
-        ingested: Sequence[IngestedDocument],
-    ) -> IndexManifest:
-        """
-        Describe an index built from `ingested` with this service's
-        chunker and embedder.
-        """
-        return IndexManifest(
-            embedding_model=self._embedder.model_name,
-            embedding_dimension=self._embedder.dimension,
-            chunker=self._chunker.config,
-            documents=[
-                IndexedDocument(
-                    source=item.document.metadata.source,
-                    title=item.document.metadata.title,
-                    sha256=item.sha256,
-                    page_count=item.page_count,
-                    chunk_count=len(item.embedded_chunks),
-                )
-                for item in ingested
-            ],
-            chunk_count=sum(len(item.embedded_chunks) for item in ingested),
-        )
+        return self.ingest_many([document_path])[0]
