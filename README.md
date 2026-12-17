@@ -34,7 +34,10 @@ curl -s localhost:8000/query -H 'Content-Type: application/json' \
 - [Latency](#latency)
 - [Design trade-offs](#design-trade-offs)
 - [Limitations](#limitations)
+- [Roadmap](#roadmap)
+- [Troubleshooting](#troubleshooting)
 - [Repository layout](#repository-layout)
+- [Corpus and licence](#corpus-and-licence)
 
 ## Demo
 
@@ -148,7 +151,7 @@ Unchanged PDFs reuse their chunks and embeddings, renamed PDFs are recognised by
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
-cp .env.example .env              # set LLM_PROVIDER + GROQ_API_KEY (or CEREBRAS_API_KEY)
+cp .env.example .env              # set LLM_PROVIDER + GROQ_API_KEY (or CEREBRAS_API_KEY); both have free tiers
 
 python -m app.cli ingest          # build/update the index from data/raw
 uvicorn app.main:app --port 8000 --no-access-log
@@ -210,14 +213,14 @@ Full methodology: [eval/README.md](eval/README.md). In short:
 
 | Variant | Chunks | bm25 | dense | hybrid | hybrid + rerank | + parent-child |
 |---|---:|---:|---:|---:|---:|---:|
-| Phase 1 code (baseline) | 508 | 0.585 | 0.714 | 0.669 | **0.722** | – |
+| Original pipeline (baseline) | 508 | 0.585 | 0.714 | 0.669 | **0.722** | – |
 | A · plain text, fixed 256-token windows | 508 | 0.585 | 0.714 | 0.669 | 0.722 | – |
 | B · layout-aware loading, fixed windows | 491 | 0.589 | 0.694 | 0.681 | 0.710 | – |
 | C · section-aware chunks | 401 | 0.552 | 0.690 | 0.685 | 0.694 | 0.750 |
 | D · C + contextual headers | 401 | 0.556 | 0.714 | 0.734 | 0.690 | 0.738 |
 | E · D + new BM25 tokenizer | 401 | **0.657** | 0.714 | 0.730 | 0.698 | **0.750** |
 
-Variant A runs the Phase 2 code configured like Phase 1. It reproduces the Phase 1 numbers exactly, which confirms the refactor changed nothing it shouldn't.
+Variant A runs the refactored ingestion code configured like the original pipeline. It reproduces the baseline numbers exactly, which confirms the refactor changed nothing it shouldn't.
 
 **Which differences are real** (paired bootstrap over questions, 10,000 resamples):
 
@@ -234,8 +237,8 @@ What this says:
 
 - **Section-aware chunking is an efficiency win, not a recall win.** It matches fixed windows on recall with 21% fewer chunks and about 7% fewer context tokens at k = 5. It also removes the tables of contents and reference lists that otherwise reach the LLM.
 - **Contextual headers help the retrievers that see them.** Dense goes from 0.690 to 0.714 and hybrid from 0.685 to 0.734. The hybrid gain is borderline significant.
-- **Parent-child gives the best recall** (0.750, recall@10 0.851–0.863), but each hit costs about 3× the context: 3,100 vs 1,000 tokens at k = 5. It stays a toggle until the generation eval shows the extra context improves answers.
-- **The BM25 fix helps BM25 a lot, the hybrid not at all.** On these questions dense search carries the fusion. The fix still matters: with the old tokenizer, adding BM25 to dense search made Phase 1 worse (0.714 → 0.669).
+- **Parent-child gives the best recall** (0.750, recall@10 0.851–0.863), but it sends about 3× the context to the LLM: 3,100 vs 1,000 tokens at k = 5 (three ~1k-token parents instead of five 256-token chunks). It stays a toggle until the generation eval shows the extra context improves answers.
+- **The BM25 fix helps BM25 a lot, the hybrid not at all.** On these questions dense search carries the fusion. The fix still matters: with the old tokenizer, adding BM25 to dense search made the baseline worse (0.714 → 0.669).
 - **The reranker does not earn its cost here.** The MS MARCO MiniLM cross-encoder slightly improves MRR but not recall@5, and it costs about 1.4 s per query on CPU. It scores the chunk text without the contextual header. Next steps: rerank on header + text and try a biomedical or larger reranker. See [ADR 0001](docs/adr/0001-hybrid-retrieval-rrf-rerank.md).
 - **By question type,** multi-hop is the weakest category for every config (about 0.5–0.56): a single top-5 search rarely brings back evidence from two different pages. Paraphrased questions are where dense beats BM25 most (0.79 vs 0.33).
 
@@ -288,6 +291,25 @@ Production p50/p95 per stage comes from `medsearch_stage_duration_seconds` (Graf
 - **Not a medical device.** Answers restate the indexed documents with citations. The system does not give clinical advice, and its refusal behaviour is measured, not guaranteed.
 - **Single process.** The rate limiter, metrics and the loaded index are per process. A rollback applies on restart.
 
+## Roadmap
+
+- **Review the question set.** Human review of the 149 candidates (`python -m eval.review`), then freeze the held-out split.
+- **Validate the judge.** 20 blind human labels, Cohen's κ against the judge.
+- **Generation eval.** Faithfulness, citation precision and recall, and refusal accuracy on the reviewed set, including the held-out numbers.
+- **Decide on parent-child.** Make it the default only if the extra context improves the generation metrics, not just recall.
+- **Make the reranker earn its cost.** Rerank on header + text and try a biomedical or larger cross-encoder; otherwise drop it.
+- **Multi-hop and follow-ups.** Query decomposition for multi-hop questions and conversation memory for follow-ups, the two weakest categories.
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `ModuleNotFoundError: No module named 'app'` | uvicorn started outside the repo root | `cd` into the repo before `uvicorn app.main:app` |
+| `/health` says `degraded`, `EmbeddingError: Failed to load embedding model`; log shows `401 Unauthorized` from huggingface.co | an expired Hugging Face token is cached; the Hub rejects it even for public models | `hf auth logout`, or run with `HF_HUB_OFFLINE=1` once the models are downloaded |
+| `/query` returns 503 with `Retry-After` | the LLM provider's free-tier quota is exhausted | wait, or set `LLM_CACHE_DIR` so repeated questions use no quota |
+| `/query` returns 503 right after start | no index yet | `python -m app.cli ingest` |
+| `address already in use` on port 8000 | another server is running | stop it, or pass `--port 8001` |
+
 ## Repository layout
 
 ```
@@ -312,3 +334,7 @@ docs/             observability guide, ADRs
 deploy/           Prometheus config, Grafana dashboard
 tests/            unit tests (integration tests marked)
 ```
+
+## Corpus and licence
+
+The three PDFs in `data/raw/` are included unmodified so the index, the eval set and the demo reproduce from a clean clone. Sources and licences are in [data/raw/SOURCES.md](data/raw/SOURCES.md): two NIDDK reports (U.S. government works) and one CC BY-NC 4.0 journal article. They are used for non-commercial research and demonstration only.
